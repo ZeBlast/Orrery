@@ -68,6 +68,27 @@ export function applyRules(before, after, date = today()) {
   return e;
 }
 
+// Seasons of a whole series, so an episode count can read as S2 E5 and back.
+export function seasonEpisode(seasons, n) {
+  if (!seasons?.length || n < 1) return null;
+  let left = n;
+  for (const s of seasons) {
+    if (left <= s.count) return { season: s.number, episode: left };
+    left -= s.count;
+  }
+  const last = seasons.at(-1);
+  return { season: last.number, episode: last.count + left };
+}
+export function absoluteEpisode(seasons, season, episode) {
+  let n = 0;
+  for (const s of seasons || []) {
+    if (s.number === season) return n + episode;
+    if (s.number < season) n += s.count;
+  }
+  return n + episode;
+}
+export const seLabel = p => p ? `S${p.season} E${p.episode}` : '';
+
 const fuzzy = d => !d?.year ? '' : [d.year, d.month, d.day].slice(0, !d.month ? 1 : !d.day ? 2 : 3)
   .map(n => String(n).padStart(2, '0')).join('-');
 
@@ -85,14 +106,23 @@ export function mediaFromAniList(m) {
     tags: (m.tags || []).filter(t => t.rank >= 50 && !t.isMediaSpoiler).map(t => t.name),
     studios: (m.studios?.nodes || []).map(s => s.name),
     total: (kind === 'manga' ? m.chapters : m.episodes) || null, volumes: m.volumes || null,
-    duration: m.duration || null, average: m.averageScore || null, url: m.siteUrl || '', description: plain(m.description)
+    duration: m.duration || null, average: m.averageScore || null, url: m.siteUrl || '', description: plain(m.description),
+    ...anilistAiring(m)
   };
+}
+
+// What has aired and what airs next, for anime still coming out.
+export function anilistAiring(m) {
+  const airing = m.status === 'RELEASING' || m.status === 'NOT_YET_RELEASED';
+  const next = m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, at: m.nextAiringEpisode.airingAt * 1000 } : null;
+  const aired = m.type === 'MANGA' ? null : next ? next.episode - 1 : m.status === 'FINISHED' ? m.episodes || null : null;
+  return { airing, next, aired, ...(m.episodes && m.type !== 'MANGA' && { total: m.episodes }) };
 }
 
 export function entryFromAniList(row, scoreFormat, now = Date.now()) {
   const updatedAt = row.updatedAt ? row.updatedAt * 1000 : now;
   return newEntry({
-    ...mediaFromAniList(row.media),
+    ...mediaFromAniList(row.media), listId: row.id || null,
     status: row.status, score: row.score || 0, scoreFormat,
     advancedScores: row.advancedScores || {}, progress: row.progress || 0, progressVolumes: row.progressVolumes || 0,
     repeat: row.repeat || 0, priority: row.priority || 0, private: !!row.private, hidden: !!row.hiddenFromStatusLists,
@@ -143,7 +173,7 @@ export function stripTmdb(e) {
   return {
     ...e, title: `${KINDS[e.kind]} #${e.id}${season}`, titles: [], cover: '', year: null, country: '',
     genres: e.genresEdited ? e.genres : [], tags: [], studios: [], total: null, duration: null, average: null,
-    description: '', fetchedAt: 0
+    description: '', fetchedAt: 0, seasons: null, aired: null, next: null
   };
 }
 
@@ -155,6 +185,11 @@ export function mediaFromTmdb(type, d, season = null) {
   const poster = s?.poster_path || d.poster_path;
   const date = (s ? s.air_date : d.release_date || d.first_air_date) || '';
   const seasonName = s && (/^season \d+$/i.test(s.name) || !s.name ? `Season ${season}` : s.name);
+  const seasons = (d.seasons || []).filter(x => x.season_number > 0 && x.episode_count).map(x => ({ number: x.season_number, count: x.episode_count }));
+  // Where the show stands: episodes aired so far, and the next one, counted the way this entry counts.
+  const place = ep => !ep ? null : s ? (ep.season_number === season ? ep.episode_number : ep.season_number > season ? s.episode_count : 0)
+    : absoluteEpisode(seasons, ep.season_number, ep.episode_number);
+  const nx = type === 'tv' && d.next_episode_to_air && (!s || d.next_episode_to_air.season_number === season) ? d.next_episode_to_air : null;
   return {
     key: `tmdb:${type}:${d.id}` + (s ? `:s${season}` : ''), source: 'tmdb', fetchedAt: Date.now(), kind: type, id: d.id, season,
     airing: type === 'tv' && ['Returning Series', 'In Production', 'Planned', 'Pilot'].includes(d.status),
@@ -171,7 +206,10 @@ export function mediaFromTmdb(type, d, season = null) {
     duration: d.runtime || d.episode_run_time?.[0] || d.last_episode_to_air?.runtime || null,
     average: d.vote_average ? Math.round((s?.vote_average || d.vote_average) * 10) : null,
     url: `https://www.themoviedb.org/${type}/${d.id}` + (s ? `/season/${season}` : ''),
-    description: s?.overview || d.overview || ''
+    description: s?.overview || d.overview || '',
+    seasons: type === 'tv' && !s ? seasons : null,
+    aired: type === 'tv' ? place(d.last_episode_to_air) ?? (d.next_episode_to_air ? 0 : null) : null,
+    next: nx ? { episode: place(nx), season: nx.season_number, seasonEpisode: nx.episode_number, date: nx.air_date || '' } : null
   };
 }
 
@@ -204,6 +242,13 @@ export function mergeImport(entries, deleted, incoming, overwrite = false) {
   return { entries: out, deleted: gone, count };
 }
 
+// When the next episode airs, as a time; a TMDB date counts from the start of that day.
+export const nextAt = e => !e.next ? null : e.next.at ?? (e.next.date ? new Date(`${e.next.date}T00:00`).getTime() : null);
+// Episodes out that you have not seen yet, for anything you are watching.
+export const behind = e => ['CURRENT', 'REPEATING'].includes(e.status) && e.aired > e.progress ? e.aired - e.progress : 0;
+const FOLLOWING = ['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'];
+export const isUpNext = (e, now = Date.now()) => FOLLOWING.includes(e.status) && !e.hidden && (behind(e) > 0 || nextAt(e) > now - 864e5);
+
 export function select(entries, f, format) {
   const q = (f.query || '').trim().toLowerCase();
   const list = Object.values(entries).filter(e =>
@@ -211,6 +256,7 @@ export function select(entries, f, format) {
     (!f.status || (e.status === f.status && !e.hidden)) &&
     (!f.list || e.customLists.includes(f.list)) &&
     (!f.favourite || e.favourite) &&
+    (!f.upnext || isUpNext(e)) &&
     (!f.genres?.length || f.genres.every(g => e.genres.includes(g))) &&
     (!f.year || e.year === Number(f.year)) &&
     (!f.country || e.country === f.country) &&
@@ -220,9 +266,14 @@ export function select(entries, f, format) {
     updated: e => e.updatedAt, added: e => e.addedAt, started: e => e.startedAt, completed: e => e.completedAt,
     year: e => e.year || 0, average: e => e.average || 0, priority: e => e.priority
   }[f.sort || 'title'];
+  // Up next lists what is out already first, then what airs soonest.
+  if (f.upnext) return list.sort((a, b) => (behind(b) > 0) - (behind(a) > 0) || (nextAt(a) ?? Infinity) - (nextAt(b) ?? Infinity) || a.title.localeCompare(b.title));
+  // Reversed, the order flips, but titles with no value (no date, no score) stay at the end.
+  const dir = f.reverse ? -1 : 1, empty = v => v === '' || v === 0 || v === null || v === undefined;
   return list.sort((a, b) => {
     const x = value(a), y = value(b);
-    return x < y ? 1 : x > y ? -1 : a.title.localeCompare(b.title);
+    if (f.sort && f.sort !== 'title' && empty(x) !== empty(y)) return empty(x) ? 1 : -1;
+    return dir * (x < y ? 1 : x > y ? -1 : a.title.localeCompare(b.title));
   });
 }
 
@@ -231,19 +282,46 @@ export function stats(entries) {
   const scored = list.filter(e => e.score);
   const genres = {};
   let minutes = 0, episodes = 0, chapters = 0;
+  const minutesByKind = { anime: 0, tv: 0, movie: 0 }, scores = Array(10).fill(0), years = {}, statuses = {};
   for (const e of list) {
     const n = e.progress + (e.repeat * (e.total || 0));
     if (e.kind === 'manga') chapters += n;
     else {
       if (e.kind !== 'movie') episodes += n;
       minutes += n * (e.duration || 0);
+      minutesByKind[e.kind] += n * (e.duration || 0);
     }
     if (e.status !== 'PLANNING') for (const g of e.genres) genres[g] = (genres[g] || 0) + 1;
+    // Scores in tenths of 100: 1 to 10 points is the first band, 91 to 100 the last.
+    if (e.score) scores[Math.min(9, Math.max(0, Math.ceil(convertScore(e.score, e.scoreFormat, 'POINT_100') / 10) - 1))]++;
+    const year = e.status === 'COMPLETED' && /^\d{4}/.test(e.completedAt) ? e.completedAt.slice(0, 4) : null;
+    if (year) years[year] = (years[year] || 0) + 1;
+    statuses[e.status] = (statuses[e.status] || 0) + 1;
   }
   return {
     total: list.length, episodes, chapters, days: minutes / 1440,
+    hoursByKind: Object.fromEntries(Object.entries(minutesByKind).map(([k, m]) => [k, m / 60])),
+    scores, statuses, years: Object.entries(years).sort((a, b) => b[0] - a[0]),
     mean: scored.length ? scored.reduce((s, e) => s + convertScore(e.score, e.scoreFormat, 'POINT_100'), 0) / scored.length : 0,
     kinds: Object.fromEntries(Object.keys(KINDS).map(k => [k, list.filter(e => e.kind === k).length])),
     genres: Object.entries(genres).sort((a, b) => b[1] - a[1])
+  };
+}
+
+// AniList's partial dates: '2020-03' is March 2020 with no day; an empty date clears it.
+export const fuzzyInput = date => {
+  const [year, month, day] = (date || '').split('-').map(Number);
+  return { year: year || null, month: month || null, day: day || null };
+};
+
+// What is sent to AniList when an anime or manga changes here. Custom lists go only when AniList's lists
+// for that type are known, so a list AniList has never heard of is not sent and none is cleared by accident.
+export function aniListInput(e, lists) {
+  return {
+    mediaId: e.id, status: e.status, scoreRaw: Math.round(convertScore(e.score, e.scoreFormat, 'POINT_100')),
+    progress: e.progress, progressVolumes: e.progressVolumes || 0, repeat: e.repeat, priority: e.priority,
+    private: !!e.private, hiddenFromStatusLists: !!e.hidden, notes: e.notes || '',
+    startedAt: fuzzyInput(e.startedAt), completedAt: fuzzyInput(e.completedAt),
+    ...(lists && { customLists: e.customLists.filter(l => lists.includes(l)) })
   };
 }

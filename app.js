@@ -1,18 +1,21 @@
-import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER } from './model.js';
-import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails } from './api.js';
+import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER,
+  anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
+import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
+  setAniListFavourite, aniListSignInUrl } from './api.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
 
 const $ = id => document.getElementById(id);
-const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid' });
+const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
+  anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {} });
 let state = blank();
-const filter = { kind: '', status: '', list: '', favourite: false, genres: [], year: '', country: '', query: '', sort: 'title' };
+const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
 const VIEW = 'shelf-view';
 const PLURAL = { anime: 'Anime', manga: 'Manga', tv: 'TV', movie: 'Movies' };
 try {
-  const { kind, status, list, favourite, sort } = JSON.parse(localStorage.getItem(VIEW)) || {};
-  Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, sort }).filter(([, v]) => v !== undefined)));
+  const { kind, status, list, favourite, upnext, sort, reverse } = JSON.parse(localStorage.getItem(VIEW)) || {};
+  Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, upnext, sort, reverse }).filter(([, v]) => v !== undefined)));
 } catch { /* start with everything shown */ }
 
 // Re-fetches ageing movie and TV details, and drops any that cannot be renewed in time.
@@ -84,13 +87,18 @@ function change(key, patch) {
   const after = applyRules(before, { ...before, ...patch });
   after.updatedAt = after.editedAt = Date.now();
   state.entries[key] = after;
+  queue(key, 'save', { fav: after.favourite !== before.favourite });
   persist();
   render();
 }
 
 function put(entry) {
+  const was = state.entries[entry.key];
   state.entries[entry.key] = entry;
   delete state.deleted[entry.key];
+  // Undoing a removal that has not reached AniList yet simply cancels it.
+  if (state.outbox[entry.key]?.op === 'delete') delete state.outbox[entry.key];
+  else queue(entry.key, 'save', { fav: !!was && was.favourite !== entry.favourite || !was && entry.favourite });
   persist();
   render();
 }
@@ -109,9 +117,11 @@ function remove(key) {
   const before = state.entries[key];
   delete state.entries[key];
   state.deleted[key] = Date.now();
+  queue(key, 'delete', { entry: before });
   persist();
   render();
-  toast(`Removed ${before.title}`, [['Undo', () => put(before)]]);
+  toast(signedIn() && state.pushChanges && before.source === 'anilist' ? `Removed ${before.title} here and from AniList` : `Removed ${before.title}`,
+    [['Undo', () => put(before)]]);
 }
 
 function add(media, patch = {}) {
@@ -122,9 +132,109 @@ function add(media, patch = {}) {
   return entry;
 }
 
+// ---- Sending changes to AniList ----
+// Changes wait in an outbox that survives a reload, and go a moment later, so a run of +1 taps sends once.
+// A removal waits out its Undo first. Nothing goes without a sign-in, and only anime and manga from AniList go.
+const signedIn = () => !!state.anilistToken;
+let flushing = false, flushTimer;
+function queue(key, op, { entry, fav = false } = {}) {
+  const e = op === 'delete' ? entry : state.entries[key];
+  if (!signedIn() || !state.pushChanges || e?.source !== 'anilist') return;
+  state.outbox[key] = op === 'delete' ? { op, kind: e.kind, mediaId: e.id, listId: e.listId || null, at: Date.now() }
+    : { op, fav: !!(state.outbox[key]?.fav || fav) };
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => flushOutbox(), op === 'delete' ? 10e3 : 2e3);
+}
+
+async function flushOutbox({ quiet = false } = {}) {
+  if (flushing || !signedIn() || !Object.keys(state.outbox).length) return true;
+  flushing = true;
+  let failed = 0, later = false;
+  for (const [key, job] of Object.entries(state.outbox)) {
+    if (job.op === 'delete' && Date.now() - job.at < 9e3) { later = true; continue; }
+    try {
+      if (job.op === 'delete') await deleteFromAniList(state.anilistToken, state.anilistUserId, job.mediaId, job.listId);
+      else if (state.entries[key]) {
+        const e = state.entries[key];
+        const listId = await saveToAniList(state.anilistToken, aniListInput(e, state.anilistLists?.[e.kind]));
+        if (state.entries[key]) state.entries[key].listId = listId;
+        if (job.fav) await setAniListFavourite(state.anilistToken, e.kind, e.id, e.favourite);
+      }
+      if (state.outbox[key] === job) delete state.outbox[key];
+    } catch (error) {
+      failed++;
+      if (error.signedOut) { flushing = false; signOut('Your AniList sign-in has ended. Sign in again in Settings to keep sending changes.'); return false; }
+    }
+  }
+  flushing = false;
+  if (later) { clearTimeout(flushTimer); flushTimer = setTimeout(() => flushOutbox(), 10e3); }
+  await persist();
+  if (failed && !quiet) toast(`Could not send ${failed} change${failed === 1 ? '' : 's'} to AniList. Orrery will try again.`);
+  return !failed;
+}
+
+function signIn(clientId = state.anilistClientId) {
+  if (!clientId) return settings();
+  location.href = aniListSignInUrl(clientId);
+}
+
+function signOut(message) {
+  state.anilistToken = '';
+  persist();
+  render();
+  if (message) toast(message);
+}
+
+// AniList sends the sign-in back in the page address after #. It is read once, then taken out of the address.
+async function finishSignIn() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const token = params.get('access_token'), refused = params.get('error');
+  if (!token && !refused) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (refused) return toast('AniList sign-in was cancelled.');
+  try {
+    const me = await viewer(token);
+    Object.assign(state, { anilistToken: token, anilistUserId: me.id, username: me.name });
+    await persist();
+    toast(`Signed in to AniList as ${me.name}`);
+    await sync({ manual: true });
+  } catch (error) {
+    toast(`AniList sign-in did not work: ${error.message}`);
+  }
+}
+
+// Air dates for anime still coming out, including ones added here that are not on your AniList.
+let airingChecked = 0;
+async function refreshAnime() {
+  if (Date.now() - airingChecked < 5 * 60e3) return;
+  airingChecked = Date.now();
+  const ids = Object.values(state.entries).filter(e => e.kind === 'anime' && e.source === 'anilist' && e.airing !== false
+    && ['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'].includes(e.status)).map(e => e.id);
+  if (!ids.length) return;
+  try {
+    for (const m of await aniListAiring(ids)) {
+      const e = state.entries[`anilist:${m.id}`];
+      if (e) state.entries[e.key] = { ...e, ...anilistAiring(m) };
+    }
+    await persist();
+    render();
+  } catch { /* offline: the next check tries again */ }
+}
+
 const cover = e => e.cover ? h('img', { src: e.cover, alt: '', loading: 'lazy' }) : h('div', { className: 'nocover' }, e.title);
 const scoreText = e => showScore(convertScore(e.score, e.scoreFormat, state.scoreFormat), state.scoreFormat);
-const progressText = e => e.kind === 'movie' ? '' : `${e.progress} / ${e.total || '?'}`;
+// A whole series reads as the last episode seen, S2 E5; the bar under it shows how far through the series that is.
+const progressText = e => e.kind === 'movie' ? '' : e.seasons && e.progress ? seLabel(seasonEpisode(e.seasons, e.progress)) : `${e.progress} / ${e.total || '?'}`;
+const day = (time, withTime) => new Date(time).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...withTime && { hour: 'numeric', minute: '2-digit' } });
+// The next episode, or how many are out that you have not seen.
+function nextText(e) {
+  const out = behind(e);
+  if (out) return `${out} new episode${out === 1 ? '' : 's'} out`;
+  const at = nextAt(e);
+  if (!at || !['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'].includes(e.status)) return '';
+  const which = e.seasons && e.next.season ? `S${e.next.season} E${e.next.seasonEpisode}` : `Ep ${e.next.episode}`;
+  return `${which} · ${day(at, e.next.at)}`;
+}
 
 function card(e) {
   const going = ['CURRENT', 'REPEATING'].includes(e.status);
@@ -141,6 +251,7 @@ function card(e) {
       h('p', { className: 'meta muted' }, [KINDS[e.kind], e.year].filter(Boolean).join(' · ')),
       h('p', { className: 'genres muted' }, e.genres.join(', ')),
       h('p', { className: 'status' }, statusLabel(e.status, e.kind)),
+      nextText(e) && h('p', { className: behind(e) ? 'next new' : 'next' }, nextText(e)),
       h('div', { className: 'orbit', style: `--done:${e.total ? Math.min(100, e.progress / e.total * 100) : 0}%` }, h('i')),
       h('div', { className: 'foot' },
         h('span', {}, progressText(e)),
@@ -157,14 +268,15 @@ function render() {
     h('button', { 'aria-pressed': String(filter.kind === k), onclick: () => { filter.kind = k; shown = 60; render(); } }, label)));
 
   const listButton = (label, count, on, patch) => h('button', {
-    'aria-pressed': String(on), onclick: () => { Object.assign(filter, { status: '', list: '', favourite: false }, patch); shown = 60; render(); }
+    'aria-pressed': String(on), onclick: () => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); }
   }, h('span', {}, label), h('small', {}, count));
   // A list that was deleted since the last visit is not left selected with nothing in it.
   if (filter.list && !state.customLists.includes(filter.list)) filter.list = '';
   // Empty statuses are left out, unless one is the list being shown.
   const counted = (label, items, on, patch) => items.length || on ? [listButton(label, items.length, on, patch)] : [];
   $('lists').replaceChildren(
-    listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite, {}),
+    listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite && !filter.upnext, {}),
+    ...counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
     ...STATUSES.flatMap(s => counted(statusLabel(s, filter.kind), inKind.filter(e => e.status === s && !e.hidden), filter.status === s, { status: s })),
     ...counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
     ...state.customLists.map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })));
@@ -195,12 +307,17 @@ function render() {
   $('online').textContent = `Search everywhere for “${query}”`;
   $('view').textContent = state.view === 'grid' ? 'List view' : 'Grid view';
   // Once an AniList account is known, the button syncs it; importing again is in Settings.
-  $('import').replaceChildren(...state.username ? ['Sync', h('span', { className: 'long' }, ' AniList')] : ['Import', h('span', { className: 'long' }, ' AniList')]);
-  $('import').title = state.username ? `Sync with ${state.username} on AniList${state.lastSync ? ` (last synced ${ago(state.lastSync)})` : ''}` : 'Import your AniList';
+  $('import').replaceChildren(...state.username || signedIn() ? ['Sync', h('span', { className: 'long' }, ' AniList')] : ['Import', h('span', { className: 'long' }, ' AniList')]);
+  $('import').title = state.username || signedIn() ? `Sync with ${state.username} on AniList${state.lastSync ? ` (last synced ${ago(state.lastSync)})` : ''}` : 'Import your AniList';
   $('sort').value = filter.sort;
+  // Up next keeps its own order: what is out first, then what airs soonest.
+  $('sort').disabled = $('reverse').disabled = filter.upnext;
+  $('reverse').textContent = filter.reverse ? '↑' : '↓';
+  $('reverse').setAttribute('aria-label', filter.reverse ? 'Order reversed. Show the usual order' : 'Reverse the order');
+  $('reverse').setAttribute('aria-pressed', String(filter.reverse));
   try {
-    const { kind, status, list, favourite, sort } = filter;
-    localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, sort }));
+    const { kind, status, list, favourite, upnext, sort, reverse } = filter;
+    localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, upnext, sort, reverse }));
   } catch { /* the view is just not remembered */ }
 }
 
@@ -248,6 +365,17 @@ function editor(key, back) {
   const e = state.entries[key];
   const score = convertScore(e.score, e.scoreFormat, state.scoreFormat);
   const advanced = [...new Set([...state.advancedScoring, ...Object.keys(e.advancedScores).filter(n => e.advancedScores[n])])];
+  const progressInput = number('progress', e.progress, e.total);
+  // For a whole series, a season and an episode can be picked instead of counting episodes.
+  const sePick = e.kind === 'tv' && e.seasons?.length ? (() => {
+    const at = () => seasonEpisode(e.seasons, Number(progressInput.value) || 0) || { season: e.seasons[0].number, episode: 0 };
+    const season = h('select', { 'aria-label': 'Season' }, options(e.seasons.map(x => [x.number, `Season ${x.number}`]), at().season));
+    const episode = h('input', { type: 'number', inputMode: 'numeric', min: 0, value: at().episode, 'aria-label': 'Episode in that season' });
+    const fromParts = () => { progressInput.value = Math.min(e.total || Infinity, absoluteEpisode(e.seasons, Number(season.value), Number(episode.value) || 0)); };
+    season.onchange = episode.oninput = fromParts;
+    progressInput.addEventListener('input', () => { const p = at(); season.value = p.season; episode.value = p.episode; });
+    return field('Last episode seen', h('div', { className: 'se' }, season, episode), true);
+  })() : null;
   const form = h('form', { className: 'fields', onsubmit: event => {
     event.preventDefault();
     const data = new FormData(form);
@@ -271,7 +399,8 @@ function editor(key, back) {
     field(`Score (${FORMATS[state.scoreFormat].label})`, scoreInput('score', score)),
     e.kind === 'movie'
       ? field('Watched', h('select', { name: 'progress' }, options([[0, 'Not yet'], [1, 'Yes']], e.progress ? 1 : 0)))
-      : field(`${e.kind === 'manga' ? 'Chapters read' : 'Episodes watched'}${e.total ? ` (of ${e.total})` : ''}`, stepper(number('progress', e.progress, e.total))),
+      : field(`${e.kind === 'manga' ? 'Chapters read' : 'Episodes watched'}${e.total ? ` (of ${e.total})` : ''}`, stepper(progressInput)),
+    sePick,
     e.kind === 'manga' && field(`Volumes read${e.volumes ? ` (of ${e.volumes})` : ''}`, stepper(number('progressVolumes', e.progressVolumes, e.volumes))),
     field('Start date', dateInput('startedAt', e.startedAt)),
     field('Finish date', dateInput('completedAt', e.completedAt)),
@@ -401,6 +530,7 @@ function settings() {
     redrawSky();
     tint();
     state.tmdbKey = data.get('tmdbKey').trim();
+    if (signedIn()) state.pushChanges = data.has('pushChanges');
     persist();
     render();
     $('dialog').close();
@@ -409,18 +539,39 @@ function settings() {
     field('Score format', h('select', { name: 'scoreFormat' }, options(Object.entries(FORMATS).map(([k, f]) => [k, f.label]), state.scoreFormat)), true),
     field('Theme', h('select', { name: 'theme' }, options([['dark', 'Night sky'], ['light', 'Star atlas (light)'], ['auto', 'Match my device']], document.documentElement.dataset.theme)), true),
     h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
+    signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)),
     field('TMDB API key or read access token', h('input', { name: 'tmdbKey', value: state.tmdbKey, autocomplete: 'off', spellcheck: false }), true),
     h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'),
     h('button', { className: 'primary wide' }, 'Save'));
-  const synced = h('p', { className: 'muted' }, state.username
-    ? `Following ${state.username}. ${state.lastSync ? `Last synced ${ago(state.lastSync)}.` : 'Not synced yet.'}`
-    : 'Not connected yet. Import your list to start syncing.');
+  const syncLine = () => {
+    const waiting = Object.keys(state.outbox).length;
+    return (signedIn() ? `Signed in as ${state.username}, so private entries sync too${state.pushChanges ? ' and changes made here go back to AniList' : ''}. `
+      : state.username ? `Following ${state.username}'s public list. ` : 'Not connected yet. ')
+      + (state.lastSync ? `Last synced ${ago(state.lastSync)}.` : state.username ? 'Not synced yet.' : '')
+      + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to AniList.` : '');
+  };
+  const synced = h('p', { className: 'muted' }, syncLine());
+  // Signing in needs an AniList app of your own, whose redirect URL is this page.
+  const clientId = h('input', { value: state.anilistClientId, inputMode: 'numeric', autocomplete: 'off', spellcheck: false, 'aria-label': 'AniList app ID' });
+  const here = location.origin + location.pathname;
   dialog('Settings', form,
     h('h3', {}, 'AniList'),
     synced,
     h('div', { className: 'row wrap' },
-      state.username && h('button', { onclick: async () => { await sync({ manual: true }); synced.textContent = `Following ${state.username}. Last synced ${ago(state.lastSync)}.`; } }, 'Sync now'),
+      (state.username || signedIn()) && h('button', { onclick: async () => { await sync({ manual: true }); synced.textContent = syncLine(); } }, 'Sync now'),
+      signedIn() && h('button', { onclick: () => { signOut('Signed out of AniList. Orrery now follows your public list.'); $('dialog').close(); } }, 'Sign out'),
       h('button', { onclick: importDialog }, state.username ? 'Import again or with a token' : 'Import from AniList')),
+    !signedIn() && h('details', {},
+      h('summary', {}, 'Sign in with AniList, for private entries and sending changes back'),
+      h('p', { className: 'muted' }, 'Once, on anilist.co: open Settings → Developer → Create new client. Give it any name, set the redirect URL to exactly ',
+        h('code', {}, here), ', save, and copy its ID here. The ID is not secret. Then press Sign in and approve Orrery on AniList.'),
+      h('div', { className: 'row' }, clientId,
+        h('button', { className: 'primary', onclick: () => {
+          const id = clientId.value.trim();
+          if (!/^\d+$/.test(id)) return toast('Paste the ID number of your AniList app first.');
+          state.anilistClientId = id;
+          persist().then(() => signIn(id));
+        } }, 'Sign in'))),
     h('h3', {}, 'On your phone'),
     h('p', { className: 'muted' }, 'Add Orrery to your home screen to open it like an app: in Safari use Share → Add to Home Screen, in Chrome use the menu → Add to Home screen. On iPhone and iPad the home screen app keeps its own library, separate from Safari, so add it before you import, or back up and restore. Safari may also erase a website’s data if you do not visit for a while.'),
     h('h3', {}, 'Backup'),
@@ -429,9 +580,10 @@ function settings() {
       h('button', { onclick: backup }, 'Back up to a file'),
       h('button', { onclick: () => $('file').click() }, 'Restore from a file'),
       h('button', { className: 'danger', onclick: () => {
-        if (!confirm('Erase your whole library from this browser? This cannot be undone.')) return;
-        // The TMDB key is a setting, not part of the library.
-        state = { ...blank(), tmdbKey: state.tmdbKey };
+        if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList.')) return;
+        // Keys and the AniList sign-in are settings, not part of the library.
+        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges } = state;
+        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges };
         filter.list = '';
         persist();
         render();
@@ -441,7 +593,7 @@ function settings() {
 }
 
 function backup() {
-  const { tmdbKey, ...data } = state;
+  const { tmdbKey, anilistToken, outbox, ...data } = state;
   data.entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(e)]));
   const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
   h('a', { href: url, download: 'orrery-backup.json' }).click();
@@ -454,7 +606,8 @@ async function restore(file) {
     if (data.version !== 1 || typeof data.entries !== 'object') throw new Error();
     if (!confirm(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`)) return;
     const entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(newEntry(e))]));
-    state = { ...blank(), ...data, entries, tmdbKey: state.tmdbKey };
+    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges } = state;
+    state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {} };
     persist();
     render();
     $('dialog').close();
@@ -472,6 +625,8 @@ function applyImport(got, overwrite) {
   const used = name => overwrite || !state.removedLists.includes(name) || Object.values(state.entries).some(e => e.customLists.includes(name));
   state.customLists = [...new Set([...state.customLists, ...got.customLists.filter(used)])];
   if (first || overwrite) state.scoreFormat = got.scoreFormat;
+  state.anilistLists = got.listsByType;
+  if (!state.anilistUserId || !signedIn()) state.anilistUserId = got.userId;
   return merged.count;
 }
 
@@ -480,20 +635,25 @@ function applyImport(got, overwrite) {
 const SYNC_EVERY = 5 * 60e3;
 let syncing = false, lastTry = 0;
 async function sync({ manual = false } = {}) {
-  if (syncing || !state.username) return;
+  if (syncing || !state.username && !signedIn()) return;
   if (!manual && (!state.autoSync || Date.now() - Math.max(state.lastSync, lastTry) < SYNC_EVERY)) return;
   syncing = true;
   lastTry = Date.now();
   $('import').disabled = manual;
   if (manual) toast('Syncing with AniList…');
   try {
-    const count = applyImport(await importAniList(state.username, ''), false);
+    // Changes made here go first, so the pull that follows already has them.
+    const sent = await flushOutbox({ quiet: !manual });
+    const got = await importAniList(state.username, state.anilistToken);
+    if (signedIn()) state.username = got.name;
+    const count = applyImport(got, false);
     await persist();
     render();
     if (count.added || count.changed) toast(`Synced with AniList: ${count.added} new, ${count.changed} changed`);
-    else if (manual) toast('Up to date with AniList');
+    else if (manual && sent) toast('Up to date with AniList');
   } catch (error) {
-    if (manual) toast(error.message, [['Import options', importDialog]]);
+    if (error.signedOut) signOut('Your AniList sign-in has ended. Sign in again in Settings; until then Orrery follows your public list.');
+    else if (manual) toast(error.message, [['Import options', importDialog]]);
   }
   $('import').disabled = syncing = false;
 }
@@ -538,17 +698,30 @@ function importDialog() {
   dialog('Import from AniList', h('p', { className: 'muted' }, 'Brings in your anime and manga with scores, statuses, progress, dates, notes, custom lists and favourites. It only reads from AniList, and afterwards Orrery syncs by itself when you open it (you can turn that off in Settings).'), form);
 }
 
+// A labelled bar for each row; scores read better as columns, low to high.
+function bars(title, rows, shape = 'rows') {
+  if (!rows.some(([, n]) => n)) return null;
+  const top = Math.max(...rows.map(([, n]) => n)) || 1;
+  if (shape === 'columns') return [h('h3', {}, title), h('div', { className: 'columns' }, rows.map(([label, n]) =>
+    h('div', { title: `${label}: ${n}` }, h('span', { className: 'muted' }, n || ''), h('i', { style: `height:${n / top * 100}%` }), h('span', {}, label))))];
+  return [h('h3', {}, title), h('div', { className: 'bars' }, rows.map(([label, n]) => [h('span', {}, label), h('i', { style: `width:${n / top * 100}%` }), h('span', {}, n)]))];
+}
+
 function statsDialog() {
   const s = stats(state.entries);
-  const top = s.genres[0]?.[1] || 1;
   const tile = (value, label) => h('div', {}, h('b', {}, value), h('span', { className: 'muted' }, label));
   dialog('Stats',
     h('div', { className: 'tiles' },
       tile(s.total, 'Titles'), ...Object.entries(s.kinds).map(([k, n]) => tile(n, PLURAL[k])),
       tile(s.episodes, 'Episodes'), tile(s.chapters, 'Chapters'), tile(s.days.toFixed(1), 'Days watched'),
       tile(s.mean ? s.mean.toFixed(1) : '–', 'Mean score (out of 100)')),
-    h('h3', {}, 'Genres'),
-    h('div', { className: 'bars' }, s.genres.map(([g, n]) => [h('span', {}, g), h('i', { style: `width:${n / top * 100}%` }), h('span', {}, n)])));
+    h('h3', {}, 'Time spent'),
+    h('div', { className: 'tiles' }, ...Object.entries(s.hoursByKind).map(([k, hrs]) => tile(hrs >= 48 ? `${(hrs / 24).toFixed(1)} d` : `${Math.round(hrs)} h`, PLURAL[k])),
+      tile(s.chapters, 'Manga chapters')),
+    bars('Scores (out of 10)', s.scores.map((n, i) => [String(i + 1), n]), 'columns'),
+    bars('Finished each year', s.years),
+    bars('By status', STATUSES.filter(x => s.statuses[x]).map(x => [statusLabel(x), s.statuses[x]])),
+    bars('Genres', s.genres));
 }
 
 function listsDialog() {
@@ -592,6 +765,7 @@ $('newList').onclick = listsDialog;
 $('editLists').onclick = listsDialog;
 $('file').onchange = e => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = ''; };
 $('query').oninput = e => { filter.query = e.target.value; shown = 60; render(); };
+$('reverse').onclick = () => { filter.reverse = !filter.reverse; shown = 60; render(); };
 for (const id of ['sort', 'year', 'country']) $(id).onchange = e => { filter[id] = e.target.value; shown = 60; render(); };
 $('view').onclick = () => { state.view = state.view === 'grid' ? 'rows' : 'grid'; persist(); render(); };
 $('more').onclick = showMore;
@@ -609,9 +783,10 @@ document.onkeydown = e => {
   if (e.key === '/') { e.preventDefault(); $('query').focus(); }
   if (e.key === 'n' || e.key === 'N') { e.preventDefault(); addDialog(''); }
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTmdb().then(() => sync()); });
+const tick = () => refreshTmdb().then(() => sync()).then(refreshAnime);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 // While Orrery stays open, it checks once a minute whether five minutes have passed.
-setInterval(() => { if (!document.hidden) sync(); }, 60e3);
+setInterval(() => { if (!document.hidden) { sync().then(refreshAnime); flushOutbox({ quiet: true }); } }, 60e3);
 const redrawSky = startSky($('sky'));
 // The phone's status bar follows the theme that is showing.
 const tint = () => document.querySelector('meta[name=theme-color]').content = (document.documentElement.dataset.theme === 'light' || document.documentElement.dataset.theme === 'auto' && matchMedia('(prefers-color-scheme: light)').matches ? '#fbf8f0' : '#10152b');
@@ -627,4 +802,5 @@ try {
   throw new Error('storage unavailable');
 }
 render();
-refreshTmdb().then(() => sync());
+await finishSignIn();
+tick();

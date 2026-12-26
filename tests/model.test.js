@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { convertScore, showScore, newEntry, applyRules, entryFromAniList, mergeImport, tmdbGenres, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh } from '../model.js';
+import { convertScore, showScore, newEntry, applyRules, entryFromAniList, mergeImport, tmdbGenres, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh,
+  seasonEpisode, absoluteEpisode, anilistAiring, behind, isUpNext, aniListInput, fuzzyInput, mediaFromAniList } from '../model.js';
 
 const row = (patch = {}) => ({
   status: 'COMPLETED', score: 8.5, progress: 12, repeat: 1, updatedAt: 100, createdAt: 50, notes: 'n',
@@ -103,4 +104,75 @@ test('shows still airing are checked often, everything else every five months', 
   assert.equal(mediaFromTmdb('tv', { ...d, status: 'Ended' }).airing, false);
   assert.equal(needsRefresh({ ...show, airing: false, fetchedAt: now - 151 * day }, now), true);
   assert.equal(needsRefresh(entryFromAniList(row(), 'POINT_10'), now), false);
+});
+
+test('a whole series reads as season and episode, and back', () => {
+  const seasons = [{ number: 1, count: 10 }, { number: 2, count: 8 }];
+  assert.deepEqual(seasonEpisode(seasons, 1), { season: 1, episode: 1 });
+  assert.deepEqual(seasonEpisode(seasons, 10), { season: 1, episode: 10 });
+  assert.deepEqual(seasonEpisode(seasons, 15), { season: 2, episode: 5 });
+  assert.equal(seasonEpisode(seasons, 0), null);
+  assert.equal(absoluteEpisode(seasons, 2, 5), 15);
+  assert.equal(absoluteEpisode(seasons, 1, 3), 3);
+});
+
+test('TMDB shows know what aired and what airs next', () => {
+  const d = { id: 4, name: 'S', status: 'Returning Series', number_of_episodes: 18, genres: [],
+    seasons: [{ season_number: 0, episode_count: 3 }, { season_number: 1, episode_count: 10 }, { season_number: 2, episode_count: 8 }],
+    last_episode_to_air: { season_number: 2, episode_number: 4 }, next_episode_to_air: { season_number: 2, episode_number: 5, air_date: '2027-01-08' } };
+  const whole = mediaFromTmdb('tv', d);
+  assert.deepEqual(whole.seasons, [{ number: 1, count: 10 }, { number: 2, count: 8 }], 'specials are left out');
+  assert.equal(whole.aired, 14);
+  assert.deepEqual(whole.next, { episode: 15, season: 2, seasonEpisode: 5, date: '2027-01-08' });
+  const s1 = mediaFromTmdb('tv', d, 1), s2 = mediaFromTmdb('tv', d, 2);
+  assert.deepEqual([s1.aired, s1.next, s1.seasons], [10, null, null]);
+  assert.deepEqual([s2.aired, s2.next.episode], [4, 5]);
+  assert.equal(mediaFromTmdb('movie', { id: 1, title: 'M', genres: [] }).next, null);
+});
+
+test('airing anime and what is up next', () => {
+  const m = { id: 5, type: 'ANIME', status: 'RELEASING', episodes: 12, nextAiringEpisode: { episode: 6, airingAt: 2000 }, title: { romaji: 'X' } };
+  assert.deepEqual(anilistAiring(m), { airing: true, next: { episode: 6, at: 2000000 }, aired: 5, total: 12 });
+  assert.equal(anilistAiring({ ...m, status: 'FINISHED', nextAiringEpisode: null }).aired, 12);
+  const e = newEntry({ ...mediaFromAniList(m), key: 'anilist:5', status: 'CURRENT', progress: 3 });
+  assert.equal(behind(e), 2);
+  assert.equal(behind({ ...e, status: 'PAUSED' }), 0);
+  const later = newEntry({ key: 'b', title: 'B', kind: 'tv', status: 'PLANNING', next: { episode: 1, date: '2099-01-01' } });
+  const done = newEntry({ key: 'c', title: 'C', kind: 'anime', status: 'COMPLETED', aired: 12, progress: 12 });
+  assert.equal(isUpNext(done), false);
+  assert.deepEqual(select({ a: { ...e, key: 'a' }, b: later, c: done }, { upnext: true }).map(x => x.title), ['X', 'B']);
+});
+
+test('reverse order keeps titles with no value at the end', () => {
+  const mk = (title, startedAt) => newEntry({ key: title, title, startedAt });
+  const all = { a: mk('A', '2020-01-01'), b: mk('B', '2022-05'), c: mk('C', '') };
+  assert.deepEqual(select(all, { sort: 'started' }).map(e => e.title), ['B', 'A', 'C']);
+  assert.deepEqual(select(all, { sort: 'started', reverse: true }).map(e => e.title), ['A', 'B', 'C']);
+  assert.deepEqual(select(all, { reverse: true }).map(e => e.title), ['C', 'B', 'A']);
+});
+
+test('stats by kind, score and year', () => {
+  const all = {
+    a: newEntry({ key: 'a', kind: 'anime', status: 'COMPLETED', progress: 12, total: 12, duration: 25, score: 9, scoreFormat: 'POINT_10', completedAt: '2025-03-01' }),
+    b: newEntry({ key: 'b', kind: 'movie', status: 'COMPLETED', progress: 1, total: 1, duration: 120, score: 72, scoreFormat: 'POINT_100', completedAt: '2026' }),
+    c: newEntry({ key: 'c', kind: 'tv', status: 'CURRENT', progress: 2, total: 8, duration: 60 })
+  };
+  const s = stats(all);
+  assert.deepEqual(s.hoursByKind, { anime: 5, tv: 2, movie: 2 });
+  assert.equal(s.scores[8], 1);
+  assert.equal(s.scores[7], 1);
+  assert.deepEqual(s.years, [['2026', 1], ['2025', 1]]);
+  assert.deepEqual(s.statuses, { COMPLETED: 2, CURRENT: 1 });
+});
+
+test('what goes to AniList', () => {
+  assert.deepEqual(fuzzyInput('2020-03'), { year: 2020, month: 3, day: null });
+  assert.deepEqual(fuzzyInput(''), { year: null, month: null, day: null });
+  const e = newEntry({ key: 'anilist:7', source: 'anilist', kind: 'anime', id: 7, status: 'CURRENT', score: 8.5, scoreFormat: 'POINT_10_DECIMAL',
+    progress: 4, customLists: ['Best', 'Mine only'], startedAt: '2026-12-01', hidden: true });
+  const input = aniListInput(e, ['Best']);
+  assert.deepEqual([input.mediaId, input.scoreRaw, input.progress, input.hiddenFromStatusLists], [7, 85, 4, true]);
+  assert.deepEqual(input.customLists, ['Best']);
+  assert.deepEqual(input.startedAt, { year: 2026, month: 12, day: 1 });
+  assert.equal('customLists' in aniListInput(e, null), false, 'unknown lists are not sent, so none are cleared');
 });

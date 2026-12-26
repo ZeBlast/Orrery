@@ -1,6 +1,7 @@
 import { entryFromAniList } from './model.js';
 
-const MEDIA = `id type format episodes chapters volumes duration genres seasonYear countryOfOrigin averageScore siteUrl
+const MEDIA = `id type format status episodes chapters volumes duration genres seasonYear countryOfOrigin averageScore siteUrl
+  nextAiringEpisode { episode airingAt }
   description startDate { year } title { userPreferred romaji english native } coverImage { large }
   tags { name rank isMediaSpoiler } studios(isMain: true) { nodes { name } }`;
 
@@ -17,15 +18,26 @@ async function anilist(query, variables, token) {
     }
     const body = await res?.json().catch(() => null);
     if (body?.data && !body.errors) return body.data;
-    throw new Error(body?.errors?.[0]?.message || (res ? `AniList returned an error (${res.status}).` : 'Could not reach AniList. Check your connection.'));
+    const error = new Error(body?.errors?.[0]?.message || (res ? `AniList returned an error (${res.status}).` : 'Could not reach AniList. Check your connection.'));
+    error.status = res?.status;
+    // AniList answers a sign-in that has expired or been revoked with 400 or 401 and "Invalid token".
+    error.signedOut = !!token && (res?.status === 401 || /invalid token|unauthori[sz]ed/i.test(error.message));
+    throw error;
   }
 }
 
+const OPTIONS = `id name mediaListOptions { scoreFormat
+    animeList { customLists advancedScoring advancedScoringEnabled } mangaList { customLists advancedScoring advancedScoringEnabled } }`;
+
+// The account a sign-in belongs to.
+export const viewer = async token => (await anilist(`query { Viewer { id name } }`, {}, token)).Viewer;
+
+// With a sign-in, the account is the signed-in one and private entries come too; without, a public list by name.
 export async function importAniList(name, token, progress = () => {}) {
   progress('Reading your profile…');
-  const { User: user } = await anilist(`query ($name: String) { User(name: $name) { id mediaListOptions { scoreFormat
-    animeList { customLists advancedScoring advancedScoringEnabled } mangaList { customLists advancedScoring advancedScoringEnabled } } } }`,
-    { name }, token);
+  const user = token
+    ? (await anilist(`query { Viewer { ${OPTIONS} } }`, {}, token)).Viewer
+    : (await anilist(`query ($name: String) { User(name: $name) { ${OPTIONS} } }`, { name }, token)).User;
   const { scoreFormat, animeList, mangaList } = user.mediaListOptions;
 
   const rows = new Map();
@@ -34,7 +46,7 @@ export async function importAniList(name, token, progress = () => {}) {
       progress(`Importing ${type.toLowerCase()}… ${rows.size} so far`);
       const data = await anilist(`query ($id: Int, $type: MediaType, $chunk: Int) {
         MediaListCollection(userId: $id, type: $type, chunk: $chunk, perChunk: 500) { hasNextChunk lists { entries {
-          status score progress progressVolumes repeat priority private hiddenFromStatusLists notes advancedScores
+          id status score progress progressVolumes repeat priority private hiddenFromStatusLists notes advancedScores
           customLists(asArray: true) updatedAt createdAt startedAt { year month day } completedAt { year month day }
           media { ${MEDIA} } } } } }`, { id: user.id, type, chunk }, token);
       // An entry is repeated in every list it belongs to.
@@ -56,12 +68,55 @@ export async function importAniList(name, token, progress = () => {}) {
   }
 
   return {
-    scoreFormat,
+    scoreFormat, userId: user.id, name: user.name,
+    listsByType: { anime: animeList.customLists, manga: mangaList.customLists },
     customLists: [...new Set([...animeList.customLists, ...mangaList.customLists])],
     advancedScoring: [...new Set([animeList, mangaList].filter(l => l.advancedScoringEnabled).flatMap(l => l.advancedScoring))],
     entries: [...rows.values()].map(row => ({ ...entryFromAniList(row, scoreFormat), favourite: favourites.has(row.media.id) }))
   };
 }
+
+// Current airing details for anime tracked here, fifty at a time.
+export async function aniListAiring(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const data = await anilist(`query ($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids) { id type status episodes nextAiringEpisode { episode airingAt } } } }`,
+      { ids: ids.slice(i, i + 50) });
+    out.push(...data.Page.media);
+  }
+  return out;
+}
+
+// ---- Writing back to AniList, only with a sign-in ----
+export async function saveToAniList(token, input) {
+  const data = await anilist(`mutation ($mediaId: Int, $status: MediaListStatus, $scoreRaw: Int, $progress: Int, $progressVolumes: Int,
+    $repeat: Int, $priority: Int, $private: Boolean, $hiddenFromStatusLists: Boolean, $notes: String, $customLists: [String],
+    $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput) {
+    SaveMediaListEntry(mediaId: $mediaId, status: $status, scoreRaw: $scoreRaw, progress: $progress, progressVolumes: $progressVolumes,
+      repeat: $repeat, priority: $priority, private: $private, hiddenFromStatusLists: $hiddenFromStatusLists, notes: $notes,
+      customLists: $customLists, startedAt: $startedAt, completedAt: $completedAt) { id } }`, input, token);
+  return data.SaveMediaListEntry.id;
+}
+
+export async function deleteFromAniList(token, userId, mediaId, listId) {
+  if (!listId) {
+    const found = await anilist(`query ($userId: Int, $mediaId: Int) { MediaList(userId: $userId, mediaId: $mediaId) { id } }`,
+      { userId, mediaId }, token).catch(error => { if (error.status === 404) return null; throw error; });
+    listId = found?.MediaList?.id;
+    if (!listId) return; // already gone from AniList
+  }
+  await anilist(`mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }`, { id: listId }, token);
+}
+
+// AniList's favourite button is a toggle, so it is pressed only when AniList disagrees.
+export async function setAniListFavourite(token, kind, mediaId, on) {
+  const { Media: m } = await anilist(`query ($id: Int) { Media(id: $id) { isFavourite } }`, { id: mediaId }, token);
+  if (m.isFavourite === on) return;
+  await anilist(`mutation ($id: Int) { ToggleFavourite(${kind === 'manga' ? 'mangaId' : 'animeId'}: $id) { anime { pageInfo { total } } } }`,
+    { id: mediaId }, token);
+}
+
+export const aniListSignInUrl = clientId => `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(clientId)}&response_type=token`;
 
 export async function searchAniList(search, type) {
   const data = await anilist(`query ($search: String, $type: MediaType) {

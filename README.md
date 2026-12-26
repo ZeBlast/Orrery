@@ -6,7 +6,19 @@ One list for anime, manga, TV shows and movies, with AniList-style statuses, sco
 2. **Settings**: for movie and TV search, paste a free [TMDB](https://www.themoviedb.org/settings/api) API key.
 3. **Add title**: search movies, TV (whole series or single seasons), anime or manga.
 
-After the first import, Orrery syncs with AniList by itself when you open or return to it, at most every five minutes (turn this off in Settings). The **Sync** button, or **Settings → Sync now**, syncs straight away. Automatic syncing sees only your public list; to bring in private entries, use **Settings → Import again or with a token**. On a computer, press `/` to filter your list and `N` to add a title. The app opens offline once it has been visited.
+After the first import, Orrery syncs with AniList by itself when you open or return to it, at most every five minutes (turn this off in Settings). The **Sync** button, or **Settings → Sync now**, syncs straight away. Without a sign-in, syncing sees only your public list.
+
+**Sign in with AniList** (optional) brings in private entries and sends changes you make here to anime and manga back to AniList: status, score, progress, dates, notes, custom lists, favourites and removals (a removal waits ten seconds, so Undo can stop it). Turn the sending off in Settings. To set it up once:
+
+1. On anilist.co, open Settings → Developer → Create new client.
+2. Set its redirect URL to the address you open Orrery at, exactly (Settings in Orrery shows it).
+3. In Orrery, open Settings → AniList, paste the client's ID number and press **Sign in**.
+
+The sign-in lasts a year and stays in this browser; it is left out of backups.
+
+**Up next** lists what you are following with episodes out that you have not seen, then what airs soonest. Air dates come from AniList for anime and from TMDB for TV. A whole series counts in seasons and episodes (S2 E5), and the editor can jump to a season and episode.
+
+**Stats** show time spent on each kind, how your scores spread, what you finished each year and your statuses. The ↓ button beside the sort reverses the order (A to Z becomes Z to A, newest first becomes oldest first). On a computer, press `/` to filter your list and `N` to add a title. The app opens offline once it has been visited.
 
 On a phone, add it to your home screen to open it like an app. On iPhone and iPad that app keeps its own library, so add it before importing.
 
