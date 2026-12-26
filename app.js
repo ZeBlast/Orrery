@@ -775,7 +775,9 @@ new IntersectionObserver(([entry]) => entry.isIntersecting && showMore(), { root
 // A press and release outside the dialog closes it.
 const outside = e => { const r = $('dialog').getBoundingClientRect(); return e.target === $('dialog') && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
 let pressedOutside = false;
-$('dialog').onpointerdown = e => pressedOutside = outside(e);
+// The braces matter: a handler that returns false cancels the press, and on a touch screen that stops a tapped field
+// from taking focus or opening the keyboard.
+$('dialog').onpointerdown = e => { pressedOutside = outside(e); };
 $('dialog').onclick = e => { if (pressedOutside && outside(e)) $('dialog').close(); };
 
 document.onkeydown = e => {
