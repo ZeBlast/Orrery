@@ -309,15 +309,50 @@ let slideWay = 0, centerList = false;
 let pillAt = null;
 const rectOf = b => b && { x: b.offsetLeft, y: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight };
 const mix = (a, b, p) => ({ x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p, w: a.w + (b.w - a.w) * p, h: a.h + (b.h - a.h) * p });
-const scrollFor = b => b ? b.offsetLeft - ($('lists').clientWidth - b.offsetWidth) / 2 : 0;
-function placePill(r, animate) {
-  let el = $('lists').querySelector('.pill');
-  if (!el) $('lists').prepend(el = h('span', { className: 'pill', 'aria-hidden': 'true' }));
-  el.classList.toggle('moving', !!animate && !reduced());
-  el.style.width = `${r.w}px`;
-  el.style.height = `${r.h}px`;
-  el.style.transform = `translate(${r.x}px, ${r.y}px)`;
+const scrollFor = b => {
+  if (!b) return 0;
+  const row = $('lists');
+  return Math.max(0, Math.min(row.scrollWidth - row.clientWidth, b.offsetLeft - (row.clientWidth - b.offsetWidth) / 2));
+};
+// Page, highlight, label colours and the row's scroll all settle with this one curve and duration.
+const SNAP_MS = 260, SNAP = `${SNAP_MS}ms cubic-bezier(.2,.8,.2,1)`;
+const ease = (() => {
+  // cubic-bezier(.2,.8,.2,1), solved for x by Newton's method, so scripted motion matches the CSS.
+  const [x1, y1, x2, y2] = [.2, .8, .2, 1];
+  const at = (a, b, t) => 3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + t ** 3;
+  const slope = (a, b, t) => 3 * a * (1 - t) ** 2 + 6 * (b - a) * t * (1 - t) + 3 * (1 - b) * t * t;
+  return x => { let t = x; for (let i = 0; i < 6; i++) t -= (at(x1, x2, t) - x) / (slope(x1, x2, t) || 1); return at(y1, y2, Math.min(1, Math.max(0, t))); };
+})();
+// Scrolls the list row along the same curve as everything else, instead of the browser's own smooth scroll.
+let scrollTween = 0;
+function scrollRow(to, animate) {
+  cancelAnimationFrame(scrollTween);
+  const row = $('lists'), from = row.scrollLeft;
+  if (!animate || reduced() || Math.abs(to - from) < 1) { row.scrollLeft = to; return; }
+  const start = performance.now();
+  const step = now => {
+    const k = Math.min(1, (now - start) / SNAP_MS);
+    row.scrollLeft = from + (to - from) * ease(k);
+    if (k < 1) scrollTween = requestAnimationFrame(step);
+  };
+  scrollTween = requestAnimationFrame(step);
 }
+// The highlight is one layer the size of the whole row, cut to the shape of a pill. Moving it changes only
+// the cut (no layout), so it can follow the finger every frame and glide with the same curve as the page.
+function placePill(r, animate) {
+  const row = $('lists');
+  let el = row.querySelector('.pill');
+  if (!el) row.prepend(el = h('span', { className: 'pill', 'aria-hidden': 'true' }));
+  const W = row.scrollWidth, H = row.scrollHeight;
+  if (el.dataset.size !== `${W}x${H}`) { el.style.width = `${W}px`; el.style.height = `${H}px`; el.dataset.size = `${W}x${H}`; }
+  el.style.transition = animate && !reduced() ? `clip-path ${SNAP}` : 'none';
+  el.style.clipPath = `inset(${r.y}px ${W - r.x - r.w}px ${H - r.y - r.h}px ${r.x}px round 99px)`;
+}
+// Label colours run from plain (0) to lit (1) through --lit, so they can sit part of the way during a swipe.
+const lightLabels = (pairs, animate) => {
+  $('lists').classList.toggle('settling', !!animate && !reduced());
+  for (const [b, v] of pairs) if (b) b.style.setProperty('--lit', v);
+};
 
 // Genres, year and country in one window, opened from the button beside the search.
 function filtersSheet() {
@@ -351,7 +386,11 @@ function slide(update, way = slideWay) {
   document.startViewTransition(update).finished.finally(() => delete document.documentElement.dataset.slide);
 }
 
+let renderLater = false;
 function render() {
+  // While a finger is paging between lists nothing is rebuilt under it; the change shows when it lets go.
+  if (swipe?.axis === 'x' && !swipe.card || pending) { renderLater = true; return; }
+  renderLater = false;
   const all = Object.values(state.entries);
   const inKind = all.filter(e => !filter.kind || e.kind === filter.kind);
   $('kinds').replaceChildren(...[['', 'All'], ...Object.entries(PLURAL)].map(([k, label]) =>
@@ -362,6 +401,7 @@ function render() {
       // A tapped list slides in from the side it sits on, like a swipe.
       const all = tabs(), from = all.findIndex(b => b.getAttribute('aria-pressed') === 'true'), at = all.indexOf(ev?.currentTarget);
       if (at >= 0 && from >= 0 && at !== from) slideWay = at > from ? -1 : 1;
+      centerList = true;
       slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); });
     }
   }, h('span', {}, label), h('small', {}, count));
@@ -372,7 +412,10 @@ function render() {
     || filter.favourite && !shows('favourites') || allOpen && !shows('all'))
     Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false });
   // Empty statuses are left out, unless one is the list being shown.
-  const counted = (label, items, on, patch) => items.length || on ? [listButton(label, items.length, on, patch)] : [];
+  // Every list in the row always shows, empty or not, so the row never shifts while you swipe along it.
+  const counted = (label, items, on, patch) => [listButton(label, items.length, on, patch)];
+  // Rebuilding the row would scroll it back to the start for a moment, so its scroll is put back at once.
+  const rowScroll = $('lists').scrollLeft;
   $('lists').replaceChildren(...[
     ...STATUSES.flatMap(s => counted(statusLabel(s, filter.kind), inKind.filter(e => e.status === s && !e.hidden), filter.status === s, { status: s })),
     shows('upnext') && counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
@@ -380,13 +423,16 @@ function render() {
     ...state.customLists.filter(name => shows(`list:${name}`)).map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })),
     shows('all') && listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite && !filter.upnext, {})].flat().filter(Boolean));
   // The highlight slides from where it was to the list now open, and the row scrolls to keep it in view.
+  $('lists').scrollLeft = rowScroll;
+  $('lists').classList.remove('settling');
   const active = $('lists').querySelector('[aria-pressed=true]');
   const to = rectOf(active);
   if (to) {
-    if (pillAt && !reduced()) { placePill(pillAt, false); void $('lists').offsetWidth; }
-    placePill(to, !!pillAt);
+    const moved = pillAt && (Math.abs(pillAt.x - to.x) > 0.5 || Math.abs(pillAt.y - to.y) > 0.5 || Math.abs(pillAt.w - to.w) > 0.5);
+    if (moved) { placePill(pillAt, false); void $('lists').offsetWidth; }
+    placePill(to, !!moved);
     pillAt = to;
-    $('lists').scrollTo({ left: scrollFor(active), behavior: pillAt && !reduced() && centerList ? 'smooth' : 'auto' });
+    scrollRow(scrollFor(active), !!moved && centerList);
   }
   centerList = false;
 
@@ -406,7 +452,11 @@ function render() {
   $('more').hidden = visible.length <= shown;
   $('empty').hidden = all.length > 0;
   $('none').hidden = !all.length || visible.length > 0;
-  $('none').textContent = 'No stars here yet. Try another list or filter.';
+  const plain = !filter.query.trim() && !filter.genres.length && !filter.year && !filter.country;
+  $('none').textContent = !plain ? 'Nothing here matches. Try another search or filter.'
+    : filter.status === 'CURRENT' ? `Nothing you're ${filter.kind === 'manga' ? 'reading' : 'watching'} right now. Swipe over to Planning to start something, or add a title.`
+    : filter.status ? `Nothing in ${statusLabel(filter.status, filter.kind)} yet.`
+    : 'No stars here yet. Try another list.';
   const query = filter.query.trim();
   $('online').hidden = !query;
   $('online').textContent = `Search everywhere for “${query}”`;
@@ -716,7 +766,7 @@ function settings() {
     h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
     signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)),
     h('div', { className: 'wide' }, h('span', { className: 'label' }, 'More lists on the main screen'),
-      h('p', { className: 'muted' }, 'Watching, Completed, Planning, Rewatching, Paused and Dropped show, in that order, whenever they hold titles. Turn on any of these too:'),
+      h('p', { className: 'muted' }, 'Watching, Completed, Planning, Rewatching, Paused and Dropped always show, in that order. Turn on any of these too:'),
       h('div', { className: 'checks' }, [['all', 'All'], ['upnext', 'Up next'], ['favourites', 'Favourites'], ...state.customLists.map(n => [`list:${n}`, n])]
         .map(([key, label]) => h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'showList', value: key, checked: state.showLists.includes(key) }), label)))),
     h('div', { className: 'wide' }, h('span', { className: 'label' }, 'Swiping'),
@@ -1024,43 +1074,48 @@ function peek(tab, way) {
 }
 function movePages(dx, animate) {
   const results = $('results'), box = $('peek'), gap = results.offsetWidth + 24;
-  for (const el of [results, box]) if (el) el.style.transition = animate ? 'transform .24s cubic-bezier(.2,.8,.2,1)' : 'none';
+  for (const el of [results, box]) if (el) el.style.transition = animate ? `transform ${SNAP}` : 'none';
   results.style.transform = dx ? `translateX(${dx}px)` : '';
   if (box) box.style.transform = `translateX(${dx - Number(box.dataset.way) * gap}px)`;
 }
 // Moves the highlight part of the way to the list being swiped to, `p` from 0 to 1, with the row following.
-function pillToward(tab, p) {
+// Measured once when a swipe picks its direction, so the frames that follow only write, never read layout.
+function measure(tab) {
   const active = $('lists').querySelector('[aria-pressed=true]');
-  if (!active) return;
-  const r = tab ? mix(rectOf(active), rectOf(tab), p) : rectOf(active);
+  return active && { active, tab, a: rectOf(active), b: tab && rectOf(tab), sa: scrollFor(active), sb: tab ? scrollFor(tab) : 0 };
+}
+function pillToward(m, p) {
+  if (!m) return;
+  const r = m.tab ? mix(m.a, m.b, p) : m.a;
   placePill(r, false);
   pillAt = r;
-  $('lists').scrollLeft = scrollFor(active) + (tab ? (scrollFor(tab) - scrollFor(active)) * p : 0);
-  $('lists').classList.toggle('handoff', !!tab && p >= 0.5);
-  tabs().forEach(b => b.classList.toggle('coming', b === tab && p >= 0.5));
+  cancelAnimationFrame(scrollTween);
+  $('lists').scrollLeft = m.sa + (m.tab ? (m.sb - m.sa) * p : 0);
+  lightLabels([[m.active, 1 - (m.tab ? p : 0)], [m.tab, m.tab ? p : 0]], false);
 }
-function pillBack() {
-  const active = $('lists').querySelector('[aria-pressed=true]');
-  $('lists').classList.remove('handoff');
-  tabs().forEach(b => b.classList.remove('coming'));
-  if (!active) return;
-  placePill(pillAt = rectOf(active), true);
-  $('lists').scrollTo({ left: scrollFor(active), behavior: reduced() ? 'auto' : 'smooth' });
+function pillBack(m) {
+  if (!m) return;
+  placePill(pillAt = m.a, true);
+  scrollRow(m.sa, true);
+  lightLabels([[m.active, 1], [m.tab, 0]], true);
+  setTimeout(() => { if (!swipe) { $('lists').classList.remove('settling'); m.tab?.style.removeProperty('--lit'); m.active.style.removeProperty('--lit'); } }, SNAP_MS);
 }
 
 // A list change that is still sliding into place; a new swipe finishes it at once instead of waiting.
 let pending = null;
 const settle = () => { if (pending) { const run = pending; pending = null; run(); } };
 
-function pageTo(tab, way) {
+function pageTo(tab, way, m = measure(tab)) {
   const results = $('results');
-  placePill(pillAt = rectOf(tab), true);
-  $('lists').scrollTo({ left: scrollFor(tab), behavior: reduced() ? 'auto' : 'smooth' });
+  if (m) {
+    placePill(pillAt = m.b, true);
+    scrollRow(m.sb, true);
+    lightLabels([[m.active, 0], [tab, 1]], true);
+  }
   let timer;
   const finish = () => {
     clearTimeout(timer);
     pending = null;
-    $('lists').classList.remove('handoff');
     $('peek')?.remove();
     results.style.transition = 'none';
     results.style.transform = '';
@@ -1074,7 +1129,7 @@ function pageTo(tab, way) {
   if (reduced() || !$('peek')) return finish();
   movePages(way * (results.offsetWidth + 24), true);
   pending = finish;
-  timer = setTimeout(finish, 240);
+  timer = setTimeout(finish, SNAP_MS);
 }
 
 // Press and hold a title for its quick menu. A right click does the same with a mouse.
@@ -1084,6 +1139,8 @@ const stopHold = () => clearTimeout(holdTimer);
 document.addEventListener('pointermove', e => { if (holdAt && Math.hypot(e.clientX - holdAt[0], e.clientY - holdAt[1]) > DECIDE) stopHold(); }, { passive: true });
 document.addEventListener('pointerdown', e => {
   swipe = null;
+  // A new touch is a new gesture: only the click that ends a swipe itself is dropped, never a fresh tap.
+  swallowClick = 0;
   stopHold();
   const held = e.pointerType !== 'mouse' && e.isPrimary && !$('dialog').open && e.target.closest('#results .card');
   holdAt = [e.clientX, e.clientY];
@@ -1124,19 +1181,28 @@ document.addEventListener('pointermove', e => {
   const way = dx < 0 ? -1 : 1;
   if (way !== swipe.way) {
     $('peek')?.remove();
+    if (swipe.m) lightLabels([[swipe.m.active, 1], [swipe.m.tab, 0]], false);
     swipe.way = way;
     swipe.tab = neighbour(way);
+    swipe.m = measure(swipe.tab);
+    swipe.width = $('results').offsetWidth + 24;
     if (swipe.tab) peek(swipe.tab, way);
   }
-  // With no list on that side, the titles only give a little.
-  movePages(swipe.tab ? dx : dx * 0.25, false);
-  pillToward(swipe.tab, Math.min(1, Math.abs(dx) / ($('results').offsetWidth + 24)));
+  // Drawn once per frame, however many moves the finger reports.
+  if (!swipe.frame) swipe.frame = requestAnimationFrame(() => {
+    if (!swipe) return;
+    swipe.frame = 0;
+    // With no list on that side, the titles only give a little.
+    movePages(swipe.tab ? swipe.dx : swipe.dx * 0.25, false);
+    pillToward(swipe.m, swipe.tab ? Math.min(1, Math.abs(swipe.dx) / swipe.width) : 0);
+  });
 }, { passive: true });
 const endSwipe = cancelled => e => {
   stopHold();
   if (!swipe || e.pointerId !== swipe.id) return;
-  const { card, dx, axis } = swipe;
+  const { card, dx, axis, m, frame } = swipe;
   let { tab } = swipe;
+  cancelAnimationFrame(frame);
   swipe = null;
   if (axis !== 'x') return;
   swallowClick = Date.now();
@@ -1154,14 +1220,20 @@ const endSwipe = cancelled => e => {
   tab ||= reduced() && done ? neighbour(way) : null;
   if (done && tab) {
     navigator.vibrate?.(8);
-    pageTo(tab, way);
+    pageTo(tab, way, m && m.tab === tab ? m : undefined);
   } else {
     movePages(0, true);
-    pillBack();
+    pillBack(m);
     const box = $('peek');
-    setTimeout(() => { if (box && box === $('peek') && !swipe) box.remove(); }, 240);
+    setTimeout(() => {
+      if (box && box === $('peek') && !swipe) box.remove();
+      if (renderLater && !swipe) render();
+    }, SNAP_MS);
   }
 };
+// A sideways swipe is Orrery's alone: telling the browser so stops it from starting a fling of its own, which
+// would otherwise swallow the next tap for a moment after a quick swipe.
+document.addEventListener('touchmove', e => { if (swipe?.axis === 'x' && e.cancelable) e.preventDefault(); }, { passive: false });
 document.addEventListener('pointerup', endSwipe(false));
 document.addEventListener('pointercancel', endSwipe(true));
 // The tap that ends a swipe must not also open the card.

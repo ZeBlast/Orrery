@@ -116,15 +116,17 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 /* Paging between lists: the next list waits beside the open one and both follow the finger. */
 main > section { position:relative; overflow-x:clip; }
 #peek { position:absolute; pointer-events:none; }
-/* The list row: one glowing highlight glides behind the labels, like a planet along its orbit. */
-#lists .pill { position:absolute; left:0; top:0; z-index:0; border-radius:99px; pointer-events:none;
-  background:linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, var(--gold)));
-  box-shadow:0 0 18px color-mix(in srgb, var(--accent) 45%, transparent); }
-#lists .pill.moving { transition:transform .26s cubic-bezier(.2,.8,.2,1), width .26s cubic-bezier(.2,.8,.2,1), height .26s cubic-bezier(.2,.8,.2,1); }
-#lists button { position:relative; z-index:1; transition:color .15s; }
-#lists button[aria-pressed=true] { background:transparent !important; border-color:transparent !important; }
-#lists.handoff button[aria-pressed=true] { color:inherit; font-weight:500; }
-#lists button.coming { color:var(--on-accent); font-weight:700; }
+/* The list row: one highlight glides behind the labels, like a planet along its orbit. It is a layer the size
+   of the row, cut to a pill shape, so moving it never changes the layout. Labels blend from plain to lit
+   through --lit, and every label keeps the same weight, so nothing changes width when the open list changes. */
+@property --lit { syntax:'<number>'; inherits:true; initial-value:0; }
+#lists .pill { position:absolute; left:0; top:0; z-index:0; pointer-events:none;
+  background:linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 72%, var(--gold)), var(--accent)); }
+#lists button { position:relative; z-index:1; font-weight:600 !important; --lit:0;
+  color:color-mix(in srgb, var(--on-accent) calc(var(--lit) * 100%), var(--text)) !important; }
+#lists button[aria-pressed=true] { --lit:1; background:transparent !important; border-color:transparent !important; }
+#lists button small { color:inherit; }
+#lists.settling button { transition:--lit 260ms cubic-bezier(.2,.8,.2,1); }
 /* Search and the filter button share one line. */
 .search-row { display:flex; gap:8px; align-items:center; }
 .search-row input { flex:1; min-width:0; }
