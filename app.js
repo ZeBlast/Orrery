@@ -90,9 +90,11 @@ const keepStorage = () => navigator.storage?.persist?.().catch(() => {});
 
 const persist = () => save(state).then(keepStorage).catch(() => toast('Could not save. Your browser is blocking or has run out of storage. Back up to a file now.'));
 
-function change(key, patch) {
+// `keep` names dates you cleared on purpose, which stay empty instead of being filled in with today.
+const keepEmpty = (entry, keep = []) => { for (const f of keep) entry[f] = ''; return entry; };
+function change(key, patch, keep) {
   const before = state.entries[key];
-  const after = applyRules(before, { ...before, ...patch });
+  const after = keepEmpty(applyRules(before, { ...before, ...patch }), keep);
   after.updatedAt = after.editedAt = Date.now();
   state.entries[key] = after;
   queue(key, 'save', { fav: after.favourite !== before.favourite });
@@ -118,8 +120,10 @@ function quick(key, patch, message) {
   change(key, patch);
   const e = state.entries[key];
   const done = e.status === 'COMPLETED' && before.status !== 'COMPLETED';
+  // Dates filled in with today can be taken back at once, for something watched long ago.
+  const filled = ['startedAt', 'completedAt'].filter(f => !before[f] && e[f]);
   toast(message || (done ? `Finished ${e.title}` : e.favourite !== before.favourite ? `${e.favourite ? 'Favourite' : 'No longer a favourite'}: ${e.title}` : null) || (e.progress !== before.progress ? `${e.title}: ${e.progress}` : `${statusLabel(e.status, e.kind)}: ${e.title}`),
-    [...done ? [['Rate it', () => editor(key)]] : [], ['Undo', () => put(before)]]);
+    [...filled.length ? [['No date', () => { change(key, {}, filled); toast(`No date for ${e.title}`); }]] : [], ...done ? [['Rate it', () => editor(key)]] : [], ['Undo', () => put(before)]]);
 }
 
 // Every status in two taps: from a long press or a swipe to the left on a card.
@@ -149,9 +153,9 @@ function remove(key) {
     [['Undo', () => put(before)]]);
 }
 
-function add(media, patch = {}) {
+function add(media, patch = {}, keep) {
   const base = newEntry({ ...media, scoreFormat: state.scoreFormat });
-  const entry = applyRules(base, { ...base, ...patch });
+  const entry = keepEmpty(applyRules(base, { ...base, ...patch }), keep);
   entry.editedAt = Date.now();
   put(entry);
   return entry;
@@ -520,9 +524,20 @@ const stepper = input => h('div', { className: 'stepper' },
   h('button', { type: 'button', 'aria-label': 'One more', onclick: () => { input.stepUp(); input.dispatchEvent(new Event('input', { bubbles: true })); } }, '+'));
 const check = (name, label, on) => h('label', { className: 'check' }, h('input', { name, type: 'checkbox', checked: on }), label);
 // The phone's date picker cannot hold AniList's partial dates (a year, or a year and month), so those stay as text.
-const dateInput = (name, value) => h('input', /^(\d{4}-\d{2}-\d{2})?$/.test(value)
-  ? { name, type: 'date', value }
-  : { name, value, placeholder: 'YYYY-MM-DD', pattern: '\\d{4}(-\\d{2}(-\\d{2})?)?' });
+// A date with a clear button beside it. The field comes first, so tapping the label opens the field.
+// A date cleared this way is marked, so it stays empty when saving and is not filled in again by itself.
+function dateInput(name, value, label) {
+  const input = h('input', /^(\d{4}-\d{2}-\d{2})?$/.test(value)
+    ? { name, type: 'date', value }
+    : { name, value, placeholder: 'YYYY-MM-DD', pattern: '\\d{4}(-\\d{2}(-\\d{2})?)?' });
+  const clear = h('button', { type: 'button', className: 'clear-date', 'aria-label': `Clear ${label}`, hidden: !value, onclick: () => {
+    input.value = '';
+    input.dataset.cleared = '1';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  } }, '×');
+  input.addEventListener('input', () => { clear.hidden = !input.value; if (input.value) delete input.dataset.cleared; });
+  return h('div', { className: 'date-field' }, input, clear);
+}
 
 function scoreInput(name, score) {
   const f = state.scoreFormat;
@@ -552,11 +567,15 @@ function autoFill(form, e) {
   };
   form.addEventListener('input', event => {
     if (!['status', 'progress', 'repeat'].includes(event.target.name)) { prev = read(); return; }
+    // Picking a status again is a fresh choice, so dates cleared earlier may be filled in again.
+    if (event.target.name === 'status') for (const f of ['startedAt', 'completedAt']) delete get(f).dataset.cleared;
     const now = read(), next = applyRules(prev, now);
     for (const name of ['status', 'progress', 'repeat', 'startedAt', 'completedAt']) {
       if (String(next[name]) === String(now[name])) continue;
       const el = get(name);
+      if (el.dataset.cleared) continue;
       el.value = next[name];
+      el.nextElementSibling?.classList.contains('clear-date') && (el.nextElementSibling.hidden = !el.value);
       if (name === 'progress') el.dispatchEvent(new Event('input'));
       const shown = name === 'status' ? form.querySelector('.status-chips') : el.closest('label') || el;
       shown.classList.remove('filled');
@@ -610,7 +629,9 @@ function editor(key, back, draft) {
     if (advanced.length) patch.advancedScores = { ...e.advancedScores, ...Object.fromEntries(advanced.map((n, i) => [n, num(`adv${i}`)])) };
     const genres = data.get('genres').split(',').map(g => g.trim()).filter(Boolean);
     if (genres.join() !== e.genres.join()) Object.assign(patch, { genres, genresEdited: true });
-    if (draft) add(draft, patch); else change(key, patch);
+    // The form already shows what auto-fill would add, so a date left empty there stays empty.
+    const cleared = ['startedAt', 'completedAt'].filter(f => !form.elements[f].value);
+    if (draft) add(draft, patch, cleared); else change(key, patch, cleared);
     if (back) back(); else closeDialog();
     if (draft) toast(`Added ${e.title}`, [['Undo', () => remove(e.key)]]);
   } },
@@ -621,8 +642,8 @@ function editor(key, back, draft) {
       : field(`${e.kind === 'manga' ? 'Chapters read' : 'Episodes watched'}${e.total ? ` (of ${e.total})` : ''}`, stepper(progressInput)),
     sePick,
     e.kind === 'manga' && field(`Volumes read${e.volumes ? ` (of ${e.volumes})` : ''}`, stepper(number('progressVolumes', e.progressVolumes, e.volumes))),
-    field('Start date', dateInput('startedAt', e.startedAt)),
-    field('Finish date', dateInput('completedAt', e.completedAt)),
+    field('Start date', dateInput('startedAt', e.startedAt, 'start date')),
+    field('Finish date', dateInput('completedAt', e.completedAt, 'finish date')),
     field(e.kind === 'manga' ? 'Rereads' : 'Rewatches', stepper(number('repeat', e.repeat))),
     field('Priority', number('priority', e.priority, 5)),
     advanced.map((n, i) => field(n, number(`adv${i}`, e.advancedScores[n], FORMATS[e.scoreFormat].max, 'any'))),

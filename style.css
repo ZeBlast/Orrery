@@ -151,6 +151,9 @@ header, main { touch-action:pan-y pinch-zoom; }
 /* A field the editor filled in by itself glows for a moment. */
 .filled { animation:filled 1.1s ease-out; border-radius:10px; }
 @keyframes filled { 0%, 30% { box-shadow:0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 50%, transparent); } }
+.date-field { display:flex; gap:6px; align-items:center; }
+.date-field input { flex:1; min-width:0; }
+.clear-date { flex:none; width:40px; padding:0; font-size:20px; line-height:1; color:var(--text) !important; }
 .label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
 .status-chips { margin-top:0; }
 .status-chips button { padding:6px 14px; font-size:13.5px; transition:background-color .15s, color .15s, border-color .15s; }

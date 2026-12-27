@@ -191,3 +191,16 @@ test('lists and status buttons follow your order', async () => {
   const { STATUSES } = await import('../model.js');
   assert.deepEqual(STATUSES, ['CURRENT', 'COMPLETED', 'PLANNING', 'REPEATING', 'PAUSED', 'DROPPED']);
 });
+
+test('a cleared date goes to AniList as an empty date, which clears it there', () => {
+  const e = newEntry({ key: 'anilist:8', source: 'anilist', kind: 'anime', id: 8, status: 'COMPLETED', progress: 12, total: 12, startedAt: '', completedAt: '' });
+  const input = aniListInput(e, null);
+  assert.deepEqual([input.startedAt, input.completedAt], [{ year: null, month: null, day: null }, { year: null, month: null, day: null }]);
+});
+
+test('a date cleared here is not put back by a sync with an older AniList copy', () => {
+  const old = newEntry({ key: 'anilist:8', source: 'anilist', kind: 'anime', id: 8, status: 'COMPLETED', startedAt: '', completedAt: '', updatedAt: 2000, editedAt: 2000 });
+  const fromAniList = newEntry({ key: 'anilist:8', source: 'anilist', kind: 'anime', id: 8, status: 'COMPLETED', startedAt: '2020-01-05', completedAt: '2020-02-01', updatedAt: 1000 });
+  const { entries } = mergeImport({ 'anilist:8': old }, {}, [fromAniList]);
+  assert.deepEqual([entries['anilist:8'].startedAt, entries['anilist:8'].completedAt], ['', '']);
+});
