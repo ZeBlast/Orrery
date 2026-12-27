@@ -219,6 +219,9 @@ main > section { position:relative; overflow-x:clip; }
 /* Swipes: the page still scrolls up and down; side-to-side moves are left to Orrery. */
 header, main { touch-action:pan-y pinch-zoom; }
 #lists { position:relative; touch-action:auto; }
+/* Arrows at the ends of the list row, shown only when there are more lists that way. */
+.list-wrap { position:relative; }
+.list-more { display:none; }
 .card { position:relative; transition:border-color .2s, box-shadow .2s, translate .2s, transform .22s cubic-bezier(.2,.8,.2,1); }
 .card.dragging { transition:none; z-index:2; }
 .swipe-hint { position:absolute; inset:0; display:flex; align-items:center; padding:0 18px; pointer-events:none; font:italic 600 26px/1 Cormorant, Georgia, serif; color:var(--on-accent); }
@@ -408,7 +411,11 @@ dialog.has-banner .head h2, dialog.has-banner .facts { text-shadow:0 1px 8px col
 #toast span { min-width:0; overflow-wrap:anywhere; }
 #toast button { flex:none; }
 
-button, summary, label { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+button, summary, label { touch-action:manipulation; }
+/* The phone's own tap highlight is turned off everywhere: on a whole card it flashed over the window the tap opened.
+   Orrery shows its own pressed look instead, under any window. Keyboard focus still shows its ring. */
+html { -webkit-tap-highlight-color:transparent; }
+@media (hover:none) { .card:active:not(.dragging) { border-color:var(--tone); } }
 header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20px,env(safe-area-inset-right)); padding-top:max(10px,env(safe-area-inset-top)); }
 
 /* On a computer the header and lists stay in view while the titles scroll. */
@@ -502,6 +509,10 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
   #lists.more-right { mask-image:linear-gradient(90deg, #000 calc(100% - 36px), transparent); }
   #lists.more-left { mask-image:linear-gradient(90deg, transparent, #000 36px); }
   #lists.more-left.more-right { mask-image:linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
+  .list-more { position:absolute; top:0; bottom:0; z-index:2; display:grid; place-items:center; width:30px; padding:0; min-width:0 !important; border:0; border-radius:0; background:none; color:var(--accent); }
+  .list-more[hidden] { display:none; }
+  .list-more.left { left:-10px; } .list-more.right { right:-10px; }
+  .list-more svg { width:12px; height:12px; filter:drop-shadow(0 0 4px var(--accent)); }
   .rows .info { grid-template-areas:"title status" "meta foot" "next next" "orbit orbit"; }
   .rows .genres { display:none; }
 }

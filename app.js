@@ -35,6 +35,8 @@ try {
   if (!saved && !matchMedia('(max-width:700px)').matches) filter.home = true;
   Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, upnext, friends, home, sort, reverse }).filter(([, v]) => v !== undefined)));
 } catch { /* start with everything shown */ }
+// On a phone Orrery always opens on Watching; the type, sort and order are remembered.
+if (matchMedia('(max-width:700px)').matches) Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false, home: false });
 
 // Re-fetches ageing movie and TV details, and drops any that cannot be renewed in time.
 let refreshing = false;
@@ -524,8 +526,12 @@ function fadeLists() {
   const row = $('lists');
   row.classList.toggle('more-left', row.scrollLeft > 4);
   row.classList.toggle('more-right', row.scrollLeft + row.clientWidth < row.scrollWidth - 4);
+  $('moreLeft').hidden = !row.classList.contains('more-left');
+  $('moreRight').hidden = !row.classList.contains('more-right');
 }
 $('lists').addEventListener('scroll', fadeLists, { passive: true });
+// The arrows scroll the row most of a screen that way.
+for (const [id, way] of [['moreLeft', -1], ['moreRight', 1]]) $(id).onclick = () => $('lists').scrollBy({ left: way * $('lists').clientWidth * 0.7, behavior: reduced() ? 'auto' : 'smooth' });
 addEventListener('resize', fadeLists);
 
 let renderLater = false;
@@ -562,12 +568,13 @@ function render() {
   const rowScroll = $('lists').scrollLeft;
   $('lists').replaceChildren(...[
     Object.assign(listButton('Home', '', filter.home, { home: true }), { className: 'home-tab' }),
+    // Friends sits just before Watching, so a swipe right from Watching reaches it.
+    shows('friends') && listButton('Friends', '', filter.friends, { friends: true }),
     ...STATUSES.flatMap(s => counted(statusLabel(s, filter.kind), inKind.filter(e => e.status === s && !e.hidden), filter.status === s, { status: s })),
     shows('upnext') && counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
     shows('favourites') && counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
     ...state.customLists.filter(name => shows(`list:${name}`)).map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })),
-    shows('all') && listButton('All', inKind.length, allOpen, {}),
-    shows('friends') && listButton('Friends', '', filter.friends, { friends: true })].flat().filter(Boolean));
+    shows('all') && listButton('All', inKind.length, allOpen, {})].flat().filter(Boolean));
   // The highlight slides from where it was to the list now open, and the row scrolls to keep it in view.
   $('lists').scrollLeft = rowScroll;
   $('lists').classList.remove('settling');
@@ -1536,7 +1543,7 @@ document.addEventListener('pointerdown', e => {
   settle();
   if ($('peek') && !pending) { $('peek').remove(); movePages(0, false); }
   if (e.clientX < EDGE || e.clientX > innerWidth - EDGE) return;
-  if (!e.target.closest('main, header') || e.target.closest('#lists, input, select, textarea, details, #toast')) return;
+  if (!e.target.closest('main, header') || e.target.closest('#lists, .list-more, input, select, textarea, details, #toast')) return;
   const card = state.swipeActions && e.target.closest('#results .card');
   swipe = { card, x: e.clientX, y: e.clientY, id: e.pointerId, axis: '', dx: 0, tab: null, way: 0 };
 }, { passive: true });
