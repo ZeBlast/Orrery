@@ -186,3 +186,8 @@ test('starting or finishing fills in dates only when it is clear', () => {
   const done = applyRules(planned, { ...planned, status: 'COMPLETED' }, '2026-12-27');
   assert.deepEqual([done.progress, done.startedAt, done.completedAt], [12, '2026-12-27', '2026-12-27']);
 });
+
+test('lists and status buttons follow your order', async () => {
+  const { STATUSES } = await import('../model.js');
+  assert.deepEqual(STATUSES, ['CURRENT', 'COMPLETED', 'PLANNING', 'REPEATING', 'PAUSED', 'DROPPED']);
+});

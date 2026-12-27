@@ -1,10 +1,11 @@
 // Data rules with no DOM or network, so they can be tested in Node.
 
 export const KINDS = { anime: 'Anime', manga: 'Manga', tv: 'TV', movie: 'Movie' };
-export const STATUSES = ['CURRENT', 'REPEATING', 'COMPLETED', 'PAUSED', 'DROPPED', 'PLANNING'];
+// The order lists and status buttons appear in.
+export const STATUSES = ['CURRENT', 'COMPLETED', 'PLANNING', 'REPEATING', 'PAUSED', 'DROPPED'];
 export const statusLabel = (status, kind) => ({
-  CURRENT: kind === 'manga' ? 'Reading' : kind ? 'Watching' : 'Current',
-  REPEATING: kind === 'manga' ? 'Rereading' : kind ? 'Rewatching' : 'Repeating',
+  CURRENT: kind === 'manga' ? 'Reading' : 'Watching',
+  REPEATING: kind === 'manga' ? 'Rereading' : 'Rewatching',
   COMPLETED: 'Completed', PAUSED: 'Paused', DROPPED: 'Dropped', PLANNING: 'Planning'
 })[status];
 

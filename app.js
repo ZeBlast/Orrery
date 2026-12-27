@@ -7,7 +7,9 @@ import { load, save } from './store.js';
 
 const $ = id => document.getElementById(id);
 const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
-  anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {} });
+  anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
+  // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
+  showLists: [] });
 let state = blank();
 const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
@@ -314,16 +316,20 @@ function render() {
   const listButton = (label, count, on, patch) => h('button', {
     'aria-pressed': String(on), onclick: () => slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); })
   }, h('span', {}, label), h('small', {}, count));
-  // A list that was deleted since the last visit is not left selected with nothing in it.
-  if (filter.list && !state.customLists.includes(filter.list)) filter.list = '';
+  // A list that is hidden, or was deleted since the last visit, is not left open: Watching takes its place.
+  const shows = key => state.showLists.includes(key);
+  const allOpen = !filter.status && !filter.list && !filter.favourite && !filter.upnext;
+  if (filter.list && !(state.customLists.includes(filter.list) && shows(`list:${filter.list}`)) || filter.upnext && !shows('upnext')
+    || filter.favourite && !shows('favourites') || allOpen && !shows('all'))
+    Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false });
   // Empty statuses are left out, unless one is the list being shown.
   const counted = (label, items, on, patch) => items.length || on ? [listButton(label, items.length, on, patch)] : [];
-  $('lists').replaceChildren(
-    listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite && !filter.upnext, {}),
-    ...counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
+  $('lists').replaceChildren(...[
     ...STATUSES.flatMap(s => counted(statusLabel(s, filter.kind), inKind.filter(e => e.status === s && !e.hidden), filter.status === s, { status: s })),
-    ...counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
-    ...state.customLists.map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })));
+    shows('upnext') && counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
+    shows('favourites') && counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
+    ...state.customLists.filter(name => shows(`list:${name}`)).map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })),
+    shows('all') && listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite && !filter.upnext, {})].flat().filter(Boolean));
   $('editLists').hidden = !filter.list;
   // After a swipe, the list row scrolls sideways so the list now shown is in view.
   const on = centerList && $('lists').querySelector('[aria-pressed=true]');
@@ -645,6 +651,7 @@ function settings() {
     tint();
     state.tmdbKey = data.get('tmdbKey').trim();
     if (signedIn()) state.pushChanges = data.has('pushChanges');
+    state.showLists = data.getAll('showList');
     persist();
     render();
     closeDialog();
@@ -654,6 +661,10 @@ function settings() {
     field('Theme', h('select', { name: 'theme' }, options([['dark', 'Night sky'], ['light', 'Star atlas (light)'], ['auto', 'Match my device']], document.documentElement.dataset.theme)), true),
     h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
     signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)),
+    h('div', { className: 'wide' }, h('span', { className: 'label' }, 'More lists on the main screen'),
+      h('p', { className: 'muted' }, 'Watching, Completed, Planning, Rewatching, Paused and Dropped show, in that order, whenever they hold titles. Turn on any of these too:'),
+      h('div', { className: 'checks' }, [['all', 'All'], ['upnext', 'Up next'], ['favourites', 'Favourites'], ...state.customLists.map(n => [`list:${n}`, n])]
+        .map(([key, label]) => h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'showList', value: key, checked: state.showLists.includes(key) }), label)))),
     field('TMDB API key or read access token', h('input', { name: 'tmdbKey', value: state.tmdbKey, autocomplete: 'off', spellcheck: false }), true),
     h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'),
     h('button', { className: 'primary wide' }, 'Save'));
@@ -846,6 +857,7 @@ function listsDialog() {
       e.updatedAt = e.editedAt = Date.now();
     }
     state.removedLists = [...new Set([...state.removedLists, from])].filter(n => n !== to);
+    state.showLists = state.showLists.map(k => k === `list:${from}` && to ? `list:${to}` : k).filter(k => k !== `list:${from}`);
     if (filter.list === from) filter.list = to || '';
     persist();
     render();
@@ -860,6 +872,8 @@ function listsDialog() {
       event.preventDefault();
       const name = input.value.trim();
       if (name && !state.customLists.includes(name)) state.customLists.push(name);
+      // A list made here is one you want to see, so it shows on the main screen.
+      if (name && !state.showLists.includes(`list:${name}`)) state.showLists.push(`list:${name}`);
       state.removedLists = state.removedLists.filter(n => n !== name);
       persist();
       render();
