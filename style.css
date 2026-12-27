@@ -193,6 +193,9 @@ main > section { position:relative; overflow-x:clip; }
 /* Friends: one update per line, poster on the left, newest first. */
 .feed { display:flex; flex-direction:column; gap:8px; max-width:960px; }
 .feed-top { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:12.5px; }
+/* On Friends, the search line shows when the feed was updated and its Refresh button instead. */
+.feed-bar { flex:1; display:flex; justify-content:space-between; align-items:center; gap:10px; min-height:40px; font-size:13px; }
+.feed-bar[hidden] { display:none; }
 .activity { display:grid; grid-template-columns:52px minmax(0,1fr); gap:12px; align-items:start; padding:10px; background:var(--glass); border:1px solid var(--line); border-radius:14px; }
 .activity.text { grid-template-columns:minmax(0,1fr); }
 .activity:nth-child(n+25) { content-visibility:auto; contain-intrinsic-size:auto 100px; }
@@ -284,8 +287,12 @@ dialog.pulling { transition:none; user-select:none; }
 dialog.springing { transition:translate .26s cubic-bezier(.2,.8,.2,1); }
 dialog.dropping { transition:translate .2s ease-in; }
 dialog.pulling::backdrop, dialog.dropping::backdrop { transition:opacity .2s; }
-@media (max-width:700px) and (pointer:coarse) { dialog .head, dialog .about { touch-action:none; } }
-html:has(dialog[open]) { overflow:hidden; }
+/* The page behind an open window is not locked with overflow:hidden: on Android that makes Chrome show its address bar
+   again and resize the screen while the window opens, which could leave the window out of place. The window itself
+   stops scrolling from passing through to the page instead (overscroll-behavior:contain). */
+/* No pull-to-refresh: pulling down is for closing windows, and a stray reload would lose what is open. */
+html, body { overscroll-behavior-y:none; }
+@media (min-width:701px) { html:has(dialog[open]) { overflow:hidden; } }
 dialog > * + * { margin-top:12px; }
 dialog > .banner + * { margin-top:0; }
 .head { display:flex; justify-content:space-between; gap:12px; align-items:start; }
@@ -465,7 +472,8 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
 
 /* Phones and short screens: dialogs fill the screen, with their title and Save button always in reach. */
 @media (max-width:700px), (max-height:500px) {
-  dialog { width:100%; max-width:100%; height:100dvh; max-height:100dvh; border:0; border-radius:0; padding:0 max(14px,env(safe-area-inset-right)) 0 max(14px,env(safe-area-inset-left)); }
+  /* Pinned to all four edges of the screen rather than sized by the screen's height, so it can never sit off screen. */
+  dialog { position:fixed; inset:0; margin:0; width:auto; max-width:none; height:auto; max-height:none; border:0; border-radius:0; padding:0 max(14px,env(safe-area-inset-right)) 0 max(14px,env(safe-area-inset-left)); }
   dialog > :last-child { margin-bottom:max(16px,env(safe-area-inset-bottom)); }
   dialog > .head { position:sticky; top:0; z-index:1; background:var(--panel); align-items:center; padding:max(10px,env(safe-area-inset-top)) 0 8px; margin:0; }
   .save-bar { position:sticky; bottom:0; background:var(--panel); padding:10px 0 max(10px,env(safe-area-inset-bottom)); justify-content:space-between; }
@@ -474,7 +482,7 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
   @keyframes rise { from { translate:0 40px; opacity:0; } }
   @keyframes sink { to { translate:0 40px; opacity:0; } }
   /* The quick menu is a sheet from the bottom, not a full screen. */
-  dialog.sheet { height:fit-content; max-height:80dvh; margin:auto 0 0; border-radius:20px 20px 0 0; border-top:1px solid var(--line); padding-bottom:max(16px,env(safe-area-inset-bottom)); }
+  dialog.sheet { inset:auto 0 0 0; height:fit-content; max-height:80%; border-radius:20px 20px 0 0; border-top:1px solid var(--line); padding-bottom:max(16px,env(safe-area-inset-bottom)); }
   dialog.sheet > .head { position:static; }
 }
 

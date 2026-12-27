@@ -453,7 +453,17 @@ async function loadFeed(reset) {
   }
 }
 // Only the feed is redrawn as pages arrive, never the whole screen.
+// When the feed was last updated, and Refresh, on the search line while Friends is open.
+function feedBar() {
+  $('feedBar').hidden = !filter.friends;
+  if (!filter.friends) return;
+  $('feedStatus').textContent = !signedIn() ? '' : feed.loading ? 'Updating…' : feed.at ? `Updated ${ago(feed.at)}` : '';
+  $('feedRefresh').hidden = !signedIn() || !FEED_TYPES[filter.kind];
+  $('feedRefresh').disabled = feed.loading;
+}
+$('feedRefresh').onclick = () => loadFeed(true);
 const showFeed = () => {
+  feedBar();
   if (pending) return;
   if (filter.friends && $('results').classList.contains('feed')) $('results').replaceChildren(...feedView());
   else if (filter.home && $('results').classList.contains('home')) $('results').querySelector('.home-feed')?.replaceChildren(...feedView());
@@ -511,9 +521,10 @@ function feedView(limit) {
     : feed.more ? h('div', { className: 'feed-more' }) : h('p', { className: 'feed-note muted' }, 'That is everything for now.');
   // More loads by itself as the end of the feed comes into view.
   if (end.className === 'feed-more') new IntersectionObserver((seen, watcher) => { if (seen.some(x => x.isIntersecting)) { watcher.disconnect(); loadFeed(); } }, { rootMargin: '600px' }).observe(end);
-  const top = h('div', { className: 'feed-top' }, h('span', { className: 'muted' }, feed.at ? `Updated ${ago(feed.at)}` : ''),
+  // On Home the status and Refresh sit over the feed; on Friends they are on the search line.
+  const top = filter.home && h('div', { className: 'feed-top' }, h('span', { className: 'muted' }, feed.at ? `Updated ${ago(feed.at)}` : ''),
     h('button', { type: 'button', disabled: feed.loading, onclick: () => loadFeed(true) }, 'Refresh'));
-  return [top, ...items, end];
+  return [top, ...items, end].filter(Boolean);
 }
 
 // The list row fades at an edge with more lists past it, so it is clear the row scrolls.
@@ -630,8 +641,10 @@ function render() {
     : 'No stars here yet. Try another list.';
   const query = filter.query.trim();
   $('online').hidden = !query || filter.friends;
-  // Sorting and views do not apply to the feed.
+  // Sorting and views do not apply to the feed. On Friends, the search line shows the feed's status and Refresh instead.
   $('tools').hidden = filter.friends || filter.home;
+  $('query').hidden = $('filters').hidden = filter.friends;
+  feedBar();
   $('online').textContent = `Search everywhere for “${query}”`;
   // The view button shows the view it switches to next: grid, then a smaller grid, then a list.
   const nextView = VIEWS[(VIEWS.indexOf(state.view) + 1) % VIEWS.length];
@@ -1638,39 +1651,48 @@ $('dialog').onclick = e => { if (pressedOutside && outside(e)) closeDialog(); };
 
 // On a phone, a window can be pulled down from its top to close: it follows the finger, closes once pulled past
 // a quarter of the screen (or flicked), and springs back if let go before that.
+// Touch events rather than pointer events, so that a drag up on the details still scrolls the window and only a drag
+// down from its top is taken for a pull.
 let pull = null, pulled = 0;
 const DRAG_ZONE = '.head, .about, .banner';
-$('dialog').addEventListener('pointerdown', e => {
-  const d = $('dialog');
-  if (e.pointerType === 'mouse' || !e.isPrimary || d.classList.contains('closing') || !matchMedia('(max-width:700px)').matches) return;
+$('dialog').addEventListener('touchstart', e => {
+  const d = $('dialog'), t = e.touches[0];
+  pull = null;
+  if (e.touches.length > 1 || d.classList.contains('closing') || !matchMedia('(max-width:700px)').matches) return;
   if (!e.target.closest(DRAG_ZONE) || d.scrollTop > 2 && !e.target.closest('.head')) return;
-  pull = { id: e.pointerId, y: e.clientY, x: e.clientX, dy: 0, t: performance.now(), v: 0, on: false };
-});
-$('dialog').addEventListener('pointermove', e => {
-  if (!pull || e.pointerId !== pull.id) return;
-  const d = $('dialog'), dy = e.clientY - pull.y;
+  pull = { y: t.clientY, x: t.clientX, dy: 0, trail: [[performance.now(), 0]], on: false, head: !!e.target.closest('.head') };
+}, { passive: true });
+$('dialog').addEventListener('touchmove', e => {
+  if (!pull) return;
+  if (e.touches.length > 1) return (pull = null);
+  const d = $('dialog'), t = e.touches[0], dy = t.clientY - pull.y, dx = Math.abs(t.clientX - pull.x);
   if (!pull.on) {
-    if (Math.abs(e.clientX - pull.x) > 10 && Math.abs(e.clientX - pull.x) > dy) return (pull = null);
+    if (dx > 10 && dx > dy) return (pull = null);
+    // A drag up on the details scrolls the window as usual.
+    if (dy < 0 && !pull.head) return (pull = null);
+    if (e.cancelable) e.preventDefault();
     if (dy < 8) return;
     pull.on = true;
-    d.setPointerCapture(e.pointerId);
     d.classList.add('pulling');
   }
-  const now = performance.now();
-  pull.v = (dy - pull.dy) / Math.max(1, now - pull.t);
+  if (e.cancelable) e.preventDefault();
   pull.dy = Math.max(0, dy);
-  pull.t = now;
+  // The last tenth of a second of movement tells a flick from a slow drag.
+  const now = performance.now();
+  pull.trail.push([now, pull.dy]);
+  while (pull.trail.length > 2 && now - pull.trail[1][0] > 100) pull.trail.shift();
   d.style.translate = `0 ${pull.dy}px`;
   d.style.setProperty('--pull', Math.min(1, pull.dy / innerHeight));
-});
+}, { passive: false });
 const endPull = e => {
-  if (!pull || e.pointerId !== pull.id) return;
-  const d = $('dialog'), { on, dy, v } = pull;
+  if (!pull) return;
+  const d = $('dialog'), { on, dy, trail } = pull, [t0, y0] = trail[0], [t1, y1] = trail.at(-1);
+  const v = (y1 - y0) / Math.max(1, t1 - t0);
   pull = null;
   if (!on) return;
   pulled = Date.now();
   d.classList.remove('pulling');
-  if (e.type !== 'pointercancel' && (dy > innerHeight * 0.25 || v > 0.5 && dy > 40)) {
+  if (e.type !== 'touchcancel' && (dy > innerHeight * 0.25 || v > 0.5 && dy > 40)) {
     // Carry on down from where the finger let go, then close.
     d.classList.add('dropping');
     d.style.translate = `0 ${innerHeight}px`;
@@ -1684,8 +1706,19 @@ const endPull = e => {
     setTimeout(() => d.classList.remove('springing'), 260);
   }
 };
-$('dialog').addEventListener('pointerup', endPull);
-$('dialog').addEventListener('pointercancel', endPull);
+$('dialog').addEventListener('touchend', endPull);
+$('dialog').addEventListener('touchcancel', endPull);
+// While a window is open on a phone, a drag never moves the page behind it or pulls Chrome's refresh, unless it is
+// scrolling something inside the window that has more to show.
+$('dialog').addEventListener('touchmove', e => {
+  if (!matchMedia('(max-width:700px)').matches || e.touches.length > 1) return;
+  if (pull) return;
+  const d = $('dialog');
+  for (let el = e.target; el && el !== d.parentNode; el = el.parentNode) {
+    if (el.nodeType === 1 && el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return;
+  }
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
 // A pull that started on ✕, the heart or a link does not also press it.
 $('dialog').addEventListener('click', e => { if (Date.now() - pulled < 350) { e.preventDefault(); e.stopPropagation(); } }, true);
 $('dialog').addEventListener('close', () => {
