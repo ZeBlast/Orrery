@@ -18,6 +18,14 @@ let state = blank();
 const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
 const VIEW = 'shelf-view';
+const VIEWS = ['grid', 'compact', 'rows'];
+const VIEW_NAMES = { grid: 'Grid', compact: 'Small grid', rows: 'List' };
+const svg = d => `<svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">${d}</svg>`;
+const VIEW_ICONS = {
+  grid: svg('<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>'),
+  compact: svg([4, 10, 16].flatMap(y => [4, 10, 16].map(x => `<rect x="${x}" y="${y}" width="4.5" height="4.5" rx="1"/>`)).join('')),
+  rows: svg('<rect x="4" y="5" width="16" height="3" rx="1.5"/><rect x="4" y="10.5" width="16" height="3" rx="1.5"/><rect x="4" y="16" width="16" height="3" rx="1.5"/>')
+};
 const PLURAL = { anime: 'Anime', manga: 'Manga', tv: 'TV', movie: 'Movies' };
 try {
   const { kind, status, list, favourite, upnext, sort, reverse } = JSON.parse(localStorage.getItem(VIEW)) || {};
@@ -303,13 +311,15 @@ function card(e) {
     onclick: ev => { if (!ev.target.closest('.step')) editor(e.key); },
     oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
     h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e),
+      behind(e) > 0 && h('b', { className: 'badge' }, `${behind(e)} new`),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
       h('h3', {}, e.favourite && h('span', { className: 'fav', title: 'Favourite' }, '♥ '), e.title),
       h('p', { className: 'meta muted' }, [KINDS[e.kind], e.year].filter(Boolean).join(' · ')),
       h('p', { className: 'genres muted' }, e.genres.join(', ')),
       h('p', { className: 'status' }, statusLabel(e.status, e.kind)),
-      nextText(e) && h('p', { className: behind(e) ? 'next new' : 'next' }, nextText(e)),
+      // Episodes out that you have not seen show as a badge on the poster, so the cards stay in line.
+      !behind(e) && nextText(e) && h('p', { className: 'next' }, nextText(e)),
       h('div', { className: 'orbit', style: `--done:${e.total ? Math.min(100, e.progress / e.total * 100) : 0}%` }, h('i')),
       h('div', { className: 'foot' },
         h('span', {}, progressText(e)),
@@ -406,6 +416,15 @@ function slide(update, way = slideWay) {
   document.startViewTransition(update).finished.finally(() => delete document.documentElement.dataset.slide);
 }
 
+// The list row fades at an edge with more lists past it, so it is clear the row scrolls.
+function fadeLists() {
+  const row = $('lists');
+  row.classList.toggle('more-left', row.scrollLeft > 4);
+  row.classList.toggle('more-right', row.scrollLeft + row.clientWidth < row.scrollWidth - 4);
+}
+$('lists').addEventListener('scroll', fadeLists, { passive: true });
+addEventListener('resize', fadeLists);
+
 let renderLater = false;
 function render() {
   // While a finger is paging between lists nothing is rebuilt under it; the change shows when it lets go.
@@ -455,6 +474,7 @@ function render() {
     scrollRow(scrollFor(active), !!moved && centerList);
   }
   centerList = false;
+  fadeLists();
 
   // Genres, year and country live in the filter window; the button shows how many are on.
   const count = filter.genres.length + !!filter.year + !!filter.country;
@@ -466,7 +486,7 @@ function render() {
   $('count').textContent = `${visible.length} title${visible.length === 1 ? '' : 's'}`;
   const focused = document.activeElement?.closest('.card');
   const wasStep = document.activeElement?.classList.contains('step');
-  $('results').className = state.view;
+  $('results').className = state.view === 'compact' ? 'grid compact' : state.view;
   $('results').replaceChildren(...visible.slice(0, shown).map(cardFor));
   if (focused) $('results').querySelector(`[data-key="${CSS.escape(focused.dataset.key)}"] ${wasStep ? '.step' : '.open'}`)?.focus({ preventScroll: true });
   $('more').hidden = visible.length <= shown;
@@ -480,7 +500,12 @@ function render() {
   const query = filter.query.trim();
   $('online').hidden = !query;
   $('online').textContent = `Search everywhere for “${query}”`;
-  $('view').textContent = state.view === 'grid' ? 'List view' : 'Grid view';
+  // The view button shows the view it switches to next: grid, then a smaller grid, then a list.
+  const nextView = VIEWS[(VIEWS.indexOf(state.view) + 1) % VIEWS.length];
+  $('view').innerHTML = VIEW_ICONS[nextView];
+  $('view').append(h('span', { className: 'tool-label' }, VIEW_NAMES[nextView]));
+  $('view').title = `Switch to ${VIEW_NAMES[nextView].toLowerCase()}`;
+  $('view').setAttribute('aria-label', $('view').title);
   // Once an AniList account is known, the button syncs it; importing again is in Settings.
   $('import').replaceChildren(...state.username || signedIn() ? ['Sync', h('span', { className: 'long' }, ' AniList')] : ['Import', h('span', { className: 'long' }, ' AniList')]);
   $('import').title = state.username || signedIn() ? `Sync with ${state.username} on AniList${state.lastSync ? ` (last synced ${ago(state.lastSync)})` : ''}` : 'Import your AniList';
@@ -558,15 +583,20 @@ function dateInput(name, value, label) {
     input.dataset.cleared = '1';
     input.dispatchEvent(new Event('input', { bubbles: true }));
   } }, '×');
-  input.addEventListener('input', () => { clear.hidden = !input.value; if (input.value) delete input.dataset.cleared; });
-  return h('div', { className: 'date-field' }, input, clear);
+  const box = h('div', { className: value ? 'date-field' : 'date-field empty' }, input, h('span', { className: 'unset', 'aria-hidden': 'true' }, 'Not set'), clear);
+  input.addEventListener('input', () => { clear.hidden = !input.value; box.classList.toggle('empty', !input.value); if (input.value) delete input.dataset.cleared; });
+  return box;
 }
 
 function scoreInput(name, score) {
   const f = state.scoreFormat;
   if (f === 'POINT_5' || f === 'POINT_3')
     return h('select', { name }, options([[0, 'No score'], ...Array.from({ length: FORMATS[f].max }, (_, i) => [i + 1, showScore(i + 1, f)])], score));
-  return number(name, score, FORMATS[f].max, FORMATS[f].step);
+  // An unscored title shows No score rather than 0.
+  const input = number(name, score, FORMATS[f].max, FORMATS[f].step);
+  if (!score) input.value = '';
+  input.placeholder = 'No score';
+  return input;
 }
 
 // The format adds nothing when it only repeats the kind (a manga that is a MANGA, a movie that is a MOVIE).
@@ -688,7 +718,7 @@ function description(text) {
 }
 
 // A box to tick, drawn as a chip that lights up when on.
-const toggle = (name, label, on, value) => h('label', { className: 'toggle' }, h('input', { name, type: 'checkbox', checked: on, ...value && { value } }), label);
+const toggle = (name, label, on, value) => h('label', { className: name === 'favourite' ? 'toggle fav' : 'toggle' }, h('input', { name, type: 'checkbox', checked: on, ...value && { value } }), label);
 
 // Fills in what follows from a change while the form is open, the way saving would: Completed brings
 // the count to the end and today's finish date, a first episode starts it today, reaching the last episode
@@ -716,7 +746,7 @@ function autoFill(form, e) {
       const el = get(name);
       if (el.dataset.cleared) continue;
       el.value = next[name];
-      el.nextElementSibling?.classList.contains('clear-date') && (el.nextElementSibling.hidden = !el.value);
+      if (el.closest('.date-field')) { el.closest('.date-field').classList.toggle('empty', !el.value); el.parentNode.querySelector('.clear-date').hidden = !el.value; }
       if (name === 'progress') el.dispatchEvent(new Event('input'));
       const shown = name === 'status' ? form.querySelector('.status-slider') || el : el.closest('label') || el;
       shown.classList.remove('filled');
@@ -808,13 +838,32 @@ function addDialog(query = lastQuery) {
   let timer;
   const input = h('input', { type: 'search', enterKeyHint: 'search', placeholder: 'Movie, show, anime or manga…', value: query, autocomplete: 'off', 'aria-label': 'Title to search for' });
   const out = h('div', { className: 'found', 'aria-live': 'polite' });
-  const go = () => { clearTimeout(timer); search(input.value.trim(), out); };
+  // With nothing typed, the window offers your last few searches.
+  const recent = () => {
+    if (input.value.trim() || !state.recentSearches?.length) return;
+    out.replaceChildren(h('h3', {}, 'Recent searches'), h('div', { className: 'chips recent' },
+      state.recentSearches.map(q => h('button', { type: 'button', onclick: () => { input.value = q; go(); } }, q)),
+      h('button', { type: 'button', className: 'quiet', onclick: () => { state.recentSearches = []; persist(); out.replaceChildren(); } }, 'Clear')));
+  };
+  const go = () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length > 1) { state.recentSearches = [q, ...(state.recentSearches || []).filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 6); persist(); }
+    search(q, out).then(() => { if (!q) recent(); });
+  };
   input.oninput = () => { clearTimeout(timer); if (input.value.trim().length !== 1) timer = setTimeout(go, 500); };
+  // Where to search, as chips under the box rather than a menu on a line of its own.
+  const kinds = h('div', { className: 'chips kinds', role: 'radiogroup', 'aria-label': 'Where to search' },
+    [['all', 'Everything'], ['screen', 'Movies & TV'], ['ANIME', 'Anime'], ['MANGA', 'Manga']].map(([k, label]) => h('button', {
+      type: 'button', role: 'radio', 'aria-checked': String(searchKind === k), 'aria-pressed': String(searchKind === k), onclick: () => {
+        searchKind = k;
+        kinds.querySelectorAll('button').forEach(b => { const on = b === kinds.querySelector(`[data-kind="${k}"]`); b.setAttribute('aria-pressed', String(on)); b.setAttribute('aria-checked', String(on)); });
+        go();
+      }, 'data-kind': k }, label)));
   const form = h('form', { className: 'row search-form', onsubmit: event => { event.preventDefault(); input.blur(); go(); } },
-    h('select', { 'aria-label': 'Where to search', onchange: ev => { searchKind = ev.target.value; go(); } },
-      options([['all', 'Everything'], ['screen', 'Movies & TV'], ['ANIME', 'Anime'], ['MANGA', 'Manga']], searchKind)),
     input, h('button', { className: 'primary' }, 'Search'));
-  dialog('Add a title', form, out);
+  dialog('Add a title', form, kinds, out);
+  recent();
   input.focus();
   if (query) go();
 }
@@ -893,10 +942,11 @@ function tmdbResult(r) {
 }
 
 // ---- Settings, import, stats, lists ----
+// Settings take effect as soon as they change; there is nothing to save and nothing lost by closing.
 function settings() {
-  const form = h('form', { className: 'fields', onsubmit: event => {
-    event.preventDefault();
+  const apply = () => {
     const data = new FormData(form);
+    const key = state.tmdbKey;
     state.scoreFormat = data.get('scoreFormat');
     state.autoSync = data.has('autoSync');
     document.documentElement.dataset.theme = data.get('theme');
@@ -910,11 +960,15 @@ function settings() {
     state.swipeRight = data.get('swipeRight');
     state.swipeLeft = data.get('swipeLeft');
     state.statusPicker = data.get('statusPicker');
+    // The pickers for title swipes only matter while swipe actions are on.
+    for (const name of ['swipeRight', 'swipeLeft']) form.elements[name].closest('label').hidden = !state.swipeActions;
     persist();
     render();
-    closeDialog();
-    refreshTmdb();
-  } },
+    if (state.tmdbKey !== key) refreshTmdb();
+  };
+  let typing = 0;
+  const form = h('form', { className: 'fields', onsubmit: event => { event.preventDefault(); apply(); },
+    onchange: apply, oninput: event => { if (event.target.name === 'tmdbKey') { clearTimeout(typing); typing = setTimeout(apply, 600); } } },
     field('Score format', h('select', { name: 'scoreFormat' }, options(Object.entries(FORMATS).map(([k, f]) => [k, f.label]), state.scoreFormat)), true),
     field('Status in the editor', h('select', { name: 'statusPicker' }, options([['slider', 'Slider'], ['menu', 'Dropdown menu']], state.statusPicker || 'slider')), true),
     field('Theme', h('select', { name: 'theme' }, options([['dark', 'Night sky'], ['light', 'Star atlas (light)'], ['auto', 'Match my device']], document.documentElement.dataset.theme)), true),
@@ -927,11 +981,10 @@ function settings() {
     h('div', { className: 'wide' }, h('span', { className: 'label' }, 'Swiping'),
       h('p', { className: 'muted' }, 'Swiping left or right moves between your lists. Turn this on to make a swipe that starts on a title act on that title instead. Pressing and holding a title always opens its quick menu.'),
       check('swipeActions', 'Swipe on a title to act on it', state.swipeActions)),
-    field('Swipe right on a title', h('select', { name: 'swipeRight' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeRight))),
-    field('Swipe left on a title', h('select', { name: 'swipeLeft' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeLeft))),
+    h('label', { hidden: !state.swipeActions }, h('span', {}, 'Swipe right on a title'), h('select', { name: 'swipeRight' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeRight))),
+    h('label', { hidden: !state.swipeActions }, h('span', {}, 'Swipe left on a title'), h('select', { name: 'swipeLeft' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeLeft))),
     field('TMDB API key or read access token', h('input', { name: 'tmdbKey', value: state.tmdbKey, autocomplete: 'off', spellcheck: false }), true),
-    h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'),
-    h('button', { className: 'primary wide' }, 'Save'));
+    h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'));
   const syncLine = () => {
     const waiting = Object.keys(state.outbox).length;
     return (signedIn() ? `Signed in as ${state.username}, so private entries sync too${state.pushChanges ? ' and changes made here go back to AniList' : ''}. `
@@ -970,7 +1023,12 @@ function settings() {
     h('p', { className: 'muted' }, 'Your library lives only in this browser. Back it up to keep a copy or move it to another device.'),
     h('div', { className: 'row wrap' },
       h('button', { onclick: backup }, 'Back up to a file'),
-      h('button', { onclick: () => $('file').click() }, 'Restore from a file'),
+      h('button', { onclick: () => $('file').click() }, 'Restore from a file')),
+    h('p', { className: 'muted' }, 'Backups hold only the TMDB number of each movie and show, plus what you entered. Restoring fetches the titles and posters again, which needs your TMDB key.'),
+    // Kept apart from Backup, so it is never pressed by mistake next to it.
+    h('h3', { className: 'danger-zone' }, 'Erase'),
+    h('p', { className: 'muted' }, 'Removes your whole library from this browser. Nothing is removed from AniList.'),
+    h('div', { className: 'row wrap' },
       h('button', { className: 'danger', onclick: () => {
         if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList.')) return;
         // Keys and the AniList sign-in are settings, not part of the library.
@@ -980,8 +1038,7 @@ function settings() {
         persist();
         render();
         closeDialog();
-      } }, 'Erase everything')),
-    h('p', { className: 'muted' }, 'Backups hold only the TMDB number of each movie and show, plus what you entered. Restoring fetches the titles and posters again, which needs your TMDB key.'));
+      } }, 'Erase everything')));
 }
 
 function backup() {
@@ -1096,7 +1153,7 @@ function bars(title, rows, shape = 'rows') {
   const top = Math.max(...rows.map(([, n]) => n)) || 1;
   if (shape === 'columns') return [h('h3', {}, title), h('div', { className: 'columns' }, rows.map(([label, n]) =>
     h('div', { title: `${label}: ${n}` }, h('span', { className: 'muted' }, n || ''), h('i', { style: `height:${n / top * 100}%` }), h('span', {}, label))))];
-  return [h('h3', {}, title), h('div', { className: 'bars' }, rows.map(([label, n]) => [h('span', {}, label), h('i', { style: `width:${n / top * 100}%` }), h('span', {}, n)]))];
+  return [h('h3', {}, title), h('div', { className: 'bars' }, rows.map(([label, n, tone]) => [h('span', {}, label), h('i', { style: `width:${n / top * 100}%${tone ? `;--bar:${tone}` : ''}` }), h('span', {}, n)]))];
 }
 
 function statsDialog() {
@@ -1106,13 +1163,12 @@ function statsDialog() {
     h('div', { className: 'tiles' },
       tile(s.total, 'Titles'), ...Object.entries(s.kinds).map(([k, n]) => tile(n, PLURAL[k])),
       tile(s.episodes, 'Episodes'), tile(s.chapters, 'Chapters'), tile(s.days.toFixed(1), 'Days watched'),
-      tile(s.mean ? s.mean.toFixed(1) : '–', 'Mean score (out of 100)')),
+      tile(s.mean ? (s.mean / 10).toFixed(1) : '–', 'Mean score (out of 10)')),
     h('h3', {}, 'Time spent'),
-    h('div', { className: 'tiles' }, ...Object.entries(s.hoursByKind).map(([k, hrs]) => tile(hrs >= 48 ? `${(hrs / 24).toFixed(1)} d` : `${Math.round(hrs)} h`, PLURAL[k])),
-      tile(s.chapters, 'Manga chapters')),
+    h('div', { className: 'tiles' }, ...Object.entries(s.hoursByKind).map(([k, hrs]) => tile(hrs >= 48 ? `${(hrs / 24).toFixed(1)} d` : `${Math.round(hrs)} h`, PLURAL[k]))),
     bars('Scores (out of 10)', s.scores.map((n, i) => [String(i + 1), n]), 'columns'),
     bars('Finished each year', s.years),
-    bars('By status', STATUSES.filter(x => s.statuses[x]).map(x => [statusLabel(x), s.statuses[x]])),
+    bars('By status', STATUSES.filter(x => s.statuses[x]).map(x => [statusLabel(x), s.statuses[x], `var(--${TONE[x]})`])),
     bars('Genres', s.genres));
 }
 
@@ -1163,7 +1219,12 @@ let queryTimer = 0;
 $('query').oninput = e => { filter.query = e.target.value; shown = 60; clearTimeout(queryTimer); queryTimer = setTimeout(render, 120); };
 $('reverse').onclick = () => { filter.reverse = !filter.reverse; shown = 60; render(); };
 $('sort').onchange = e => { filter.sort = e.target.value; shown = 60; render(); };
-$('view').onclick = () => slide(() => { state.view = state.view === 'grid' ? 'rows' : 'grid'; persist(); render(); });
+$('view').onclick = () => slide(() => { state.view = VIEWS[(VIEWS.indexOf(state.view) + 1) % VIEWS.length]; persist(); render(); });
+// On a phone the sort, order and view buttons join the search on one line, leaving more of the screen for titles.
+const phone = matchMedia('(max-width:700px)');
+const placeTools = () => (phone.matches ? document.querySelector('.search-row') : document.querySelector('.bar')).append($('tools'));
+phone.addEventListener('change', placeTools);
+placeTools();
 $('more').onclick = showMore;
 // Load the next titles before the end of the list is reached.
 new IntersectionObserver(([entry]) => entry.isIntersecting && showMore(), { rootMargin: '600px' }).observe($('more'));
@@ -1220,7 +1281,7 @@ function peek(tab, way) {
   const patch = JSON.parse(tab.dataset.patch);
   const f = { ...filter, status: '', list: '', favourite: false, upnext: false, ...patch };
   const results = $('results');
-  const box = h('div', { id: 'peek', className: state.view, 'aria-hidden': 'true' },
+  const box = h('div', { id: 'peek', className: $('results').className, 'aria-hidden': 'true' },
     select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
   box.style.top = `${results.offsetTop}px`;
   box.style.left = `${results.offsetLeft}px`;

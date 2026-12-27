@@ -39,14 +39,19 @@
   <section>
     <div class="row bar">
       <span id="count" class="muted grow"></span>
+      <div id="tools" class="tools">
+      <label class="sort-pick" title="Sort by">
+        <svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 6h11M4 12h8M4 18h5M18 5v14m0 0-3-3m3 3 3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <select id="sort" aria-label="Sort by">
         <option value="title">Title</option><option value="score">Score</option><option value="progress">Progress</option>
         <option value="updated">Last updated</option><option value="added">Last added</option><option value="started">Start date</option>
         <option value="completed">Finish date</option><option value="year">Release year</option><option value="average">Average score</option>
         <option value="priority">Priority</option>
       </select>
+      </label>
       <button id="reverse" class="reverse" type="button"></button>
-      <button id="view"></button>
+      <button id="view" type="button"></button>
+      </div>
     </div>
     <div id="empty" hidden>
       <svg viewBox="0 0 220 110" width="220" height="110" aria-hidden="true"><path d="M14 86 58 40l46 30 38-52 62 34" fill="none" stroke="currentColor" opacity=".4"/><g fill="currentColor"><circle cx="14" cy="86" r="3"/><circle cx="58" cy="40" r="4"/><circle cx="104" cy="70" r="3"/><circle cx="206" cy="52" r="3"/></g><path class="gold" d="M142 4c2 9 5 12 14 14-9 2-12 5-14 14-2-9-5-12-14-14 9-2 12-5 14-14z"/></svg>
