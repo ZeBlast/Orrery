@@ -674,7 +674,7 @@ function sheet(title, ...body) {
 function dialog(title, ...body) {
   const d = $('dialog');
   clearTimeout(closeTimer);
-  d.classList.remove('closing', 'sheet');
+  d.classList.remove('closing', 'sheet', 'has-banner');
   searchRun++; // whatever replaces the search window must not be overwritten by a late answer
   d.replaceChildren(h('div', { className: 'head' }, h('h2', {}, title), h('button', { onclick: closeDialog, 'aria-label': 'Close' }, '✕')), ...body.flat().filter(Boolean));
   if (!d.open) d.showModal();
@@ -978,6 +978,13 @@ function editor(key, back, draft) {
       description(e.description)),
     form);
   const head = $('dialog').querySelector('.head');
+  // The title's banner, faded in behind the header once it has loaded, so the editor never waits for it.
+  if (e.banner) {
+    const img = h('img', { className: 'banner', src: e.banner, alt: '', decoding: 'async', fetchPriority: 'low',
+      onload: () => img.classList.add('loaded'), onerror: () => { img.remove(); $('dialog').classList.remove('has-banner'); } });
+    $('dialog').classList.add('has-banner');
+    $('dialog').prepend(img);
+  }
   if (back) head.prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
   head.querySelector('[aria-label=Close]').before(heart);
 }

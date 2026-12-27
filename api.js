@@ -2,7 +2,7 @@ import { entryFromAniList } from './model.js';
 
 const MEDIA = `id type format status season episodes chapters volumes duration genres seasonYear countryOfOrigin averageScore siteUrl
   nextAiringEpisode { episode airingAt }
-  description startDate { year } title { userPreferred romaji english native } coverImage { large }
+  description startDate { year } title { userPreferred romaji english native } coverImage { large } bannerImage
   tags { name rank isMediaSpoiler } studios(isMain: true) { nodes { name } }`;
 
 async function anilist(query, variables, token) {

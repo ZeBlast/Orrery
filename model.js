@@ -111,7 +111,9 @@ export function mediaFromAniList(m) {
     total: (kind === 'manga' ? m.chapters : m.episodes) || null, volumes: m.volumes || null,
     duration: m.duration || null, average: m.averageScore || null,
     // Whether it is still coming out, and the season it began airing in (WINTER, SPRING…), for the editor's details.
-    release: m.status || '', airSeason: m.season || '', url: m.siteUrl || '', description: plain(m.description),
+    release: m.status || '', airSeason: m.season || '',
+    // The wide picture across the top of the title's AniList page, shown behind the editor's header.
+    banner: m.bannerImage || '', url: m.siteUrl || '', description: plain(m.description),
     ...anilistAiring(m)
   };
 }
@@ -178,7 +180,7 @@ export function stripTmdb(e) {
   return {
     ...e, title: `${KINDS[e.kind]} #${e.id}${season}`, titles: [], cover: '', year: null, country: '',
     genres: e.genresEdited ? e.genres : [], tags: [], studios: [], total: null, duration: null, average: null,
-    description: '', fetchedAt: 0, seasons: null, aired: null, next: null
+    description: '', banner: '', fetchedAt: 0, seasons: null, aired: null, next: null
   };
 }
 
@@ -199,6 +201,8 @@ export function mediaFromTmdb(type, d, season = null) {
     key: `tmdb:${type}:${d.id}` + (s ? `:s${season}` : ''), source: 'tmdb', fetchedAt: Date.now(), kind: type, id: d.id, season,
     airing: type === 'tv' && ['Returning Series', 'In Production', 'Planned', 'Pilot'].includes(d.status),
     release: d.status || '',
+    // TMDB's wide backdrop, shown behind the editor's header like an AniList banner.
+    banner: d.backdrop_path ? `https://image.tmdb.org/t/p/w780${d.backdrop_path}` : '',
     title: s ? `${title}: ${seasonName}` : title,
     titles: [...new Set([d.original_title || d.original_name, title].filter(Boolean))],
     cover: poster ? `https://image.tmdb.org/t/p/w342${poster}` : '',
