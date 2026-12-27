@@ -718,11 +718,7 @@ function scoreInput(name, score) {
   const f = state.scoreFormat;
   if (f === 'POINT_5' || f === 'POINT_3')
     return h('select', { name }, options([[0, 'No score'], ...Array.from({ length: FORMATS[f].max }, (_, i) => [i + 1, showScore(i + 1, f)])], score));
-  // An unscored title shows No score rather than 0.
-  const input = number(name, score, FORMATS[f].max, FORMATS[f].step);
-  if (!score) input.value = '';
-  input.placeholder = 'No score';
-  return input;
+  return number(name, score, FORMATS[f].max, FORMATS[f].step);
 }
 
 // The format adds nothing when it only repeats the kind (a manga that is a MANGA, a movie that is a MOVIE).
@@ -825,6 +821,7 @@ function facts(e) {
     e.kind !== 'movie' && ['Status', release],
     ['Next', next],
     ['Average', e.average && `${e.average}%`],
+    ['Genres', e.genres.join(', ')],
     [e.kind === 'tv' ? 'Network' : 'Studio', e.studios.join(', '), 'span']
   ].filter(row => row && row[1]);
 }
@@ -940,22 +937,27 @@ function editor(key, back, draft) {
     if (draft) toast(`Added ${e.title}`, [['Undo', () => remove(e.key)]]);
   } },
     statusPicker(e),
-    field(`Score (${FORMATS[state.scoreFormat].label})`, stepper(scoreInput('score', score), { POINT_100: 5, POINT_10_DECIMAL: 0.5 }[state.scoreFormat], 'Score')),
-    e.kind === 'movie'
-      ? field('Watched', h('select', { name: 'progress' }, options([[0, 'Not yet'], [1, 'Yes']], e.progress ? 1 : 0)))
-      : field(`${e.kind === 'manga' ? 'Chapters' : 'Episodes'}${e.total ? ` (of ${e.total})` : ''}`, stepper(progressInput)),
+    // The counts in one group (score, episodes, rewatches) and the dates with Private in another: side by side
+    // on a phone, each on one line on a computer.
+    h('div', { className: 'ed-nums' },
+      field(`Score (${FORMATS[state.scoreFormat].label})`, stepper(scoreInput('score', score), { POINT_100: 5, POINT_10_DECIMAL: 0.5 }[state.scoreFormat], 'Score')),
+      e.kind === 'movie'
+        ? field('Watched', h('select', { name: 'progress' }, options([[0, 'Not yet'], [1, 'Yes']], e.progress ? 1 : 0)))
+        : field(`${e.kind === 'manga' ? 'Chapters' : 'Episodes'}${e.total ? ` (of ${e.total})` : ''}`, stepper(progressInput)),
+      e.kind === 'manga' && field(`Volumes${e.volumes ? ` (of ${e.volumes})` : ''}`, stepper(number('progressVolumes', e.progressVolumes, e.volumes))),
+      field(e.kind === 'manga' ? 'Rereads' : 'Rewatches', stepper(number('repeat', e.repeat)))),
+    h('div', { className: 'ed-side' },
+      field('Start date', dateInput('startedAt', e.startedAt, 'start date')),
+      field('Finish date', dateInput('completedAt', e.completedAt, 'finish date')),
+      h('div', { className: 'toggles' },
+        favInput, toggle('private', 'Private', e.private),
+        // Hide from lists is no longer a button here; whatever AniList has for it is kept as it is.
+        h('input', { type: 'checkbox', name: 'hidden', checked: e.hidden, hidden: true }),
+        // Your own lists can be left out of the editor in Settings; a title keeps the lists it is in either way.
+        state.hideListsInEditor ? e.customLists.map(n => h('input', { type: 'hidden', name: 'list', value: n }))
+          : state.customLists.map(n => toggle('list', n, e.customLists.includes(n), n)))),
     sePick,
-    field('Start date', dateInput('startedAt', e.startedAt, 'start date')),
-    field('Finish date', dateInput('completedAt', e.completedAt, 'finish date')),
-    e.kind === 'manga' && field('Rereads', stepper(number('repeat', e.repeat))),
-    e.kind === 'manga' && field(`Volumes${e.volumes ? ` (of ${e.volumes})` : ''}`, stepper(number('progressVolumes', e.progressVolumes, e.volumes))),
     advanced.map((n, i) => field(n, number(`adv${i}`, e.advancedScores[n], FORMATS[e.scoreFormat].max, 'any'))),
-    h('div', { className: 'wide toggles' },
-      e.kind !== 'manga' && h('label', { className: 'inline-field' }, h('span', {}, 'Rewatches'), stepper(number('repeat', e.repeat))),
-      favInput, toggle('private', 'Private', e.private), toggle('hidden', 'Hide from lists', e.hidden),
-      // Your own lists can be left out of the editor in Settings; a title keeps the lists it is in either way.
-      state.hideListsInEditor ? e.customLists.map(n => h('input', { type: 'hidden', name: 'list', value: n }))
-        : state.customLists.map(n => toggle('list', n, e.customLists.includes(n), n))),
     h('textarea', { name: 'notes', rows: 1, value: e.notes, placeholder: 'Notes', 'aria-label': 'Notes', className: 'wide notes' }),
     h('div', { className: 'wide row save-bar' },
       h('button', { type: 'submit', className: 'primary' }, draft ? 'Add to my list' : 'Save'),
