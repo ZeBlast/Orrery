@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { convertScore, showScore, newEntry, applyRules, entryFromAniList, mergeImport, tmdbGenres, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh,
+import { convertScore, showScore, newEntry, applyRules, entryFromAniList, mergeImport, missingFromAniList, compareTitles, watchOptions, watchRegion, animeSeason, tmdbGenres, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh,
   seasonEpisode, absoluteEpisode, anilistAiring, behind, isUpNext, aniListInput, fuzzyInput, mediaFromAniList } from '../model.js';
 
 const row = (patch = {}) => ({
@@ -208,4 +208,47 @@ test('a date cleared here is not put back by a sync with an older AniList copy',
 test('a description keeps its empty lines, with each AniList line break counted once', () => {
   const m = { id: 1, type: 'ANIME', title: { romaji: 'X' }, description: 'First.<br><br>\nSecond.<br>\nThird.' };
   assert.equal(mediaFromAniList(m).description, 'First.\n\nSecond.\nThird.');
+});
+
+test('titles sort with numbers in number order', () => {
+  const t = title => newEntry({ key: title, kind: 'tv', title });
+  const all = Object.fromEntries(['Show Season 10', 'Show Season 2', 'show Season 1', 'Title 108', 'Title 12'].map(n => [n, t(n)]));
+  assert.deepEqual(select(all, {}).map(e => e.title), ['show Season 1', 'Show Season 2', 'Show Season 10', 'Title 12', 'Title 108']);
+  assert.deepEqual(select(all, { reverse: true }).map(e => e.title)[0], 'Title 108');
+  assert.equal(compareTitles({ title: 'A 2' }, { title: 'a 10' }) < 0, true);
+});
+
+test('titles gone from a signed-in AniList list are found, and nothing added here is', () => {
+  const on = entryFromAniList({ ...row(), id: 77 }, 'POINT_10');
+  const gone = { ...on, key: 'anilist:5', id: 5, listId: 88 };
+  const addedHere = { ...on, key: 'anilist:6', id: 6, listId: null };
+  const waiting = { ...on, key: 'anilist:7', id: 7, listId: 90 };
+  const kept = { ...on, key: 'anilist:8', id: 8, listId: 91, keepHere: true };
+  const film = newEntry({ key: 'tmdb:movie:1', source: 'tmdb', kind: 'movie', title: 'F' });
+  const entries = Object.fromEntries([on, gone, addedHere, waiting, kept, film].map(e => [e.key, e]));
+  assert.deepEqual(missingFromAniList(entries, [on], { 'anilist:7': { op: 'save' } }), ['anilist:5']);
+});
+
+test('where to watch: streaming first, rent or buy only when nothing streams', () => {
+  const p = { results: { US: { link: 'https://www.themoviedb.org/tv/1/watch?locale=US',
+    flatrate: [{ provider_name: 'Hulu', display_priority: 2 }, { provider_name: 'Netflix', display_priority: 1 }],
+    ads: [{ provider_name: 'Netflix', display_priority: 1 }, { provider_name: 'Tubi', display_priority: 9 }],
+    buy: [{ provider_name: 'Apple TV' }] }, GB: { buy: [{ provider_name: 'Apple TV' }], rent: [{ provider_name: 'Amazon' }], link: 'https://evil.example/' } } };
+  assert.deepEqual(watchOptions(p, 'US'), { stream: ['Netflix', 'Hulu', 'Tubi'], other: [], link: 'https://www.themoviedb.org/tv/1/watch?locale=US' });
+  assert.deepEqual(watchOptions(p, 'GB'), { stream: [], other: ['Amazon', 'Apple TV'], link: '' });
+  assert.equal(watchOptions(p, 'FR'), null);
+  assert.equal(watchRegion('', 'en-GB'), 'GB');
+  assert.equal(watchRegion('CA', 'en-GB'), 'CA');
+  assert.equal(watchRegion('', 'en'), 'US');
+});
+
+test('anime seasons follow AniList: winter starts in December', () => {
+  const at = (y, m) => new Date(y, m, 15);
+  assert.equal(animeSeason(at(2026, 11)).label, 'Winter 2027');
+  assert.equal(animeSeason(at(2027, 0)).label, 'Winter 2027');
+  assert.equal(animeSeason(at(2027, 2)).label, 'Spring 2027');
+  assert.equal(animeSeason(at(2026, 8)).label, 'Fall 2026');
+  assert.equal(animeSeason(at(2026, 11), -1).label, 'Fall 2026');
+  assert.equal(animeSeason(at(2026, 9), 1).label, 'Winter 2027');
+  assert.deepEqual(animeSeason(at(2027, 1), -1), { season: 'FALL', year: 2026, label: 'Fall 2026' });
 });

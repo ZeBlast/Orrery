@@ -259,6 +259,10 @@ export const behind = e => ['CURRENT', 'REPEATING'].includes(e.status) && e.aire
 const FOLLOWING = ['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'];
 export const isUpNext = (e, now = Date.now()) => FOLLOWING.includes(e.status) && !e.hidden && (behind(e) > 0 || nextAt(e) > now - 864e5);
 
+// Titles compare the way people read them: Season 2 before Season 10, and capitals do not matter.
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+export const compareTitles = (a, b) => byName.compare(a.title, b.title);
+
 export function select(entries, f, format) {
   const q = (f.query || '').trim().toLowerCase();
   const list = Object.values(entries).filter(e =>
@@ -277,13 +281,13 @@ export function select(entries, f, format) {
     year: e => e.year || 0, average: e => e.average || 0, priority: e => e.priority
   }[f.sort || 'title'];
   // Up next lists what is out already first, then what airs soonest.
-  if (f.upnext) return list.sort((a, b) => (behind(b) > 0) - (behind(a) > 0) || (nextAt(a) ?? Infinity) - (nextAt(b) ?? Infinity) || a.title.localeCompare(b.title));
+  if (f.upnext) return list.sort((a, b) => (behind(b) > 0) - (behind(a) > 0) || (nextAt(a) ?? Infinity) - (nextAt(b) ?? Infinity) || compareTitles(a, b));
   // Reversed, the order flips, but titles with no value (no date, no score) stay at the end.
   const dir = f.reverse ? -1 : 1, empty = v => v === '' || v === 0 || v === null || v === undefined;
   return list.sort((a, b) => {
     const x = value(a), y = value(b);
     if (f.sort && f.sort !== 'title' && empty(x) !== empty(y)) return empty(x) ? 1 : -1;
-    return dir * (x < y ? 1 : x > y ? -1 : a.title.localeCompare(b.title));
+    return dir * (x < y ? 1 : x > y ? -1 : compareTitles(a, b));
   });
 }
 
@@ -334,4 +338,44 @@ export function aniListInput(e, lists) {
     startedAt: fuzzyInput(e.startedAt), completedAt: fuzzyInput(e.completedAt),
     ...(lists && { customLists: e.customLists.filter(l => lists.includes(l)) })
   };
+}
+
+// Titles that were on your AniList list and are not there any more: removed on the AniList site or in another app.
+// Only a signed-in sync sees the whole list (private entries included), so only then can a missing title be trusted.
+// A title added here that has not reached AniList yet has no AniList entry number, or still waits to be sent, so it
+// is never counted. One you chose to keep here is not asked about again.
+export function missingFromAniList(entries, incoming, outbox = {}) {
+  const there = new Set(incoming.map(e => e.key));
+  return Object.values(entries).filter(e => e.source === 'anilist' && e.listId && !there.has(e.key)
+    && !outbox[e.key] && !e.keepHere).map(e => e.key);
+}
+
+// TMDB's where-to-watch answer for one country: streaming (with a subscription, free or with ads) first, and rent or
+// buy only when it streams nowhere. Each provider is named once, in TMDB's order.
+export function watchOptions(providers, region) {
+  const here = providers?.results?.[region];
+  if (!here) return null;
+  const names = kinds => [...new Set(kinds.flatMap(k => (here[k] || []).sort((a, b) => (a.display_priority ?? 99) - (b.display_priority ?? 99)).map(p => p.provider_name)))];
+  const stream = names(['flatrate', 'free', 'ads']);
+  const other = stream.length ? [] : names(['rent', 'buy']);
+  return stream.length || other.length ? { stream, other, link: /^https:\/\/www\.themoviedb\.org\//.test(here.link || '') ? here.link : '' } : null;
+}
+
+// The country used for where to watch: chosen in Settings, or the one the browser's language names, or the US.
+export function watchRegion(chosen, language = 'en-US') {
+  if (chosen) return chosen;
+  try { return new Intl.Locale(language).maximize().region || 'US'; } catch { return 'US'; }
+}
+
+// Anime seasons as AniList counts them: winter from December (named for the year it mostly airs in), then spring
+// from March, summer from June and fall from September. `shift` moves a season back (-1) or on (1).
+const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
+export function animeSeason(date = new Date(), shift = 0) {
+  const m = date.getMonth();
+  let i = m === 11 ? 0 : Math.floor((m + 1) / 3), year = date.getFullYear() + (m === 11 ? 1 : 0);
+  i += shift;
+  year += Math.floor(i / 4);
+  i = ((i % 4) + 4) % 4;
+  const name = SEASONS[i];
+  return { season: name, year, label: `${name[0]}${name.slice(1).toLowerCase()} ${year}` };
 }

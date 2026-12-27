@@ -1,7 +1,7 @@
-import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER,
+import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, missingFromAniList, compareTitles, watchOptions, watchRegion, animeSeason, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER,
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
-  setAniListFavourite, aniListSignInUrl, friendsFeed } from './api.js';
+  setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
 
@@ -13,7 +13,9 @@ const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], ad
   // Swiping pages between lists unless swipe actions on titles are turned on.
   swipeActions: false, swipeRight: 'next', swipeLeft: 'menu',
   // The editor's status as a slider, or as a dropdown menu.
-  statusPicker: 'slider' });
+  statusPicker: 'slider',
+  // The country for where to watch; empty follows the browser's language.
+  watchRegion: '' });
 let state = blank();
 const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, friends: false, home: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
@@ -184,7 +186,8 @@ const signedIn = () => !!state.anilistToken;
 let flushing = false, flushTimer;
 function queue(key, op, { entry, fav = false } = {}) {
   const e = op === 'delete' ? entry : state.entries[key];
-  if (!signedIn() || !state.pushChanges || e?.source !== 'anilist') return;
+  // A title removed on AniList is never sent back, or it would quietly reappear there.
+  if (!signedIn() || !state.pushChanges || e?.source !== 'anilist' || e.goneFromAniList) return;
   state.outbox[key] = op === 'delete' ? { op, kind: e.kind, mediaId: e.id, listId: e.listId || null, at: Date.now() }
     : { op, fav: !!(state.outbox[key]?.fav || fav) };
   clearTimeout(flushTimer);
@@ -470,18 +473,28 @@ const showFeed = () => {
 };
 // The computer home page: your friends on the left; on the right what you are watching, then the next episodes
 // of titles you plan to watch, soonest first.
+const HOME_ROWS = 5;
+const homeOpen = { watching: false, soon: false };
 function homeView() {
   const mine = Object.values(state.entries).filter(e => (!filter.kind || e.kind === filter.kind) && !e.hidden);
-  const watching = select(state.entries, { ...filter, home: false, status: 'CURRENT', query: '' }, state.scoreFormat);
+  // What has new episodes out comes first, most behind first; then what you touched last. The rest is one tap away.
+  const watching = select(state.entries, { ...filter, home: false, status: 'CURRENT', query: '' }, state.scoreFormat)
+    .sort((a, b) => (behind(b) > 0) - (behind(a) > 0) || behind(b) - behind(a) || b.updatedAt - a.updatedAt || compareTitles(a, b));
   const soon = mine.filter(e => e.status === 'PLANNING' && nextAt(e) && nextAt(e) > Date.now() - 864e5).sort((a, b) => nextAt(a) - nextAt(b));
-  const list = (items, empty) => items.length ? h('div', { className: 'rows home-rows' }, items.map(cardFor)) : h('p', { className: 'muted home-empty' }, empty);
+  const list = (items, empty, which) => {
+    if (!items.length) return h('p', { className: 'muted home-empty' }, empty);
+    const all = homeOpen[which] || items.length <= HOME_ROWS + 2;
+    return [h('div', { className: 'rows home-rows' }, (all ? items : items.slice(0, HOME_ROWS)).map(cardFor)),
+      !all && h('button', { type: 'button', className: 'home-more', onclick: () => { homeOpen[which] = true; render(); } }, `Show all ${items.length}`)];
+  };
+  const doing = filter.kind === 'manga' ? 'reading' : 'watching';
   return [
     h('section', { className: 'home-col' }, h('h2', {}, 'Friends'), h('div', { className: 'feed home-feed' }, feedView())),
     h('section', { className: 'home-col' },
       h('h2', {}, filter.kind === 'manga' ? 'Reading' : 'Watching', h('small', { className: 'muted' }, ` ${watching.length}`)),
-      list(watching, `Nothing you're ${filter.kind === 'manga' ? 'reading' : 'watching'} right now.`),
+      list(watching, `Nothing you're ${doing} right now.`, 'watching'),
       h('h2', {}, 'Coming up from Planning', h('small', { className: 'muted' }, ` ${soon.length}`)),
-      list(soon, 'No air dates yet for the titles you plan to watch.'))];
+      list(soon, 'No air dates yet for the titles you plan to watch.', 'soon'))];
 }
 // AniList posts are written in its own markup; here they show as plain text, with spoilers kept hidden.
 const postText = text => (text || '').replace(/img\d*%?\(([^)]*)\)/gi, '').replace(/(youtube|webm)\(([^)]*)\)/gi, '').replace(/~!([\s\S]*?)!~/g, '[spoiler]')
@@ -903,6 +916,16 @@ function autoFill(form, e) {
   });
 }
 
+// The notes box grows with what is written in it. Chrome does that by itself (field-sizing); Safari, on iPhone too,
+// does not, and a phone has no handle to drag the box taller, so there it is sized as you type.
+const growsByItself = typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content');
+function growNotes(box) {
+  if (growsByItself || !box) return;
+  const fit = () => { box.style.height = 'auto'; box.style.height = `${box.scrollHeight + 2}px`; };
+  box.addEventListener('input', fit);
+  requestAnimationFrame(fit);
+}
+
 // Edits a title, or one about to be added (a draft) that is saved only with "Add to my list".
 function editor(key, back, draft) {
   const e = draft || state.entries[key];
@@ -986,7 +1009,11 @@ function editor(key, back, draft) {
         remove(key);
       } }, 'Remove')));
   autoFill(form, e);
+  growNotes(form.elements.notes);
   const other = e.titles.find(t => t !== e.title);
+  // Where to watch and More like this arrive a moment after the editor opens, so it never waits for them.
+  const watchRow = h('div', { className: 'span watch', hidden: true });
+  const similar = h('section', { className: 'similar', hidden: true });
   dialog(draft ? `Add ${e.title}` : e.title,
     h('div', { className: 'about' },
       cover(e),
@@ -994,9 +1021,12 @@ function editor(key, back, draft) {
         other && h('p', { className: 'alt muted' }, other),
         h('dl', {},
           facts(e).map(([k, v, span]) => h('div', { className: span || '' }, h('dt', {}, k), h('dd', {}, v))),
+          watchRow,
           e.url && h('div', {}, h('dt', {}, 'Link'), h('dd', {}, h('a', { href: e.url, target: '_blank', rel: 'noopener' }, `${e.source === 'tmdb' ? 'TMDB' : 'AniList'} ↗`))))),
       description(e.description)),
-    form);
+    form, similar);
+  const reopen = () => editor(key, back, draft);
+  extrasFor(e).then(x => { if (x && watchRow.isConnected) showExtras(x, e, watchRow, similar, reopen); });
   const head = $('dialog').querySelector('.head');
   // The title's banner, faded in behind the header once it has loaded, so the editor never waits for it.
   if (e.banner) {
@@ -1007,6 +1037,68 @@ function editor(key, back, draft) {
   }
   if (back) head.prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
   head.querySelector('[aria-label=Close]').before(heart);
+}
+
+// ---- Where to watch and More like this ----
+const REGIONS = ['AR', 'AT', 'AU', 'BE', 'BR', 'CA', 'CH', 'CL', 'CO', 'CZ', 'DE', 'DK', 'ES', 'FI', 'FR', 'GB', 'HK', 'IE', 'IN', 'IT', 'JP', 'KR', 'MX', 'MY',
+  'NL', 'NO', 'NZ', 'PH', 'PL', 'PT', 'SE', 'SG', 'TH', 'TW', 'US', 'ZA'];
+const regionName = code => { try { return new Intl.DisplayNames([navigator.language, 'en'], { type: 'region' }).of(code); } catch { return code; } };
+// Fetched when an editor opens and kept for the visit, so opening the same title again costs nothing.
+const extras = new Map();
+async function extrasFor(e) {
+  const id = e.source === 'tmdb' ? `${e.kind}:${e.id}:${watchRegion(state.watchRegion, navigator.language)}` : `anilist:${e.id}`;
+  if (extras.has(id)) return extras.get(id);
+  let got = null;
+  try {
+    if (e.source === 'anilist') {
+      const x = await aniListExtras(e.id);
+      const seen = new Set();
+      got = { links: x.links.filter(l => !seen.has(l.site) && seen.add(l.site)), similar: x.similar.map(mediaFromAniList) };
+    } else if (state.tmdbKey) {
+      const d = await tmdbExtras(state.tmdbKey, e.kind, e.id);
+      got = { watch: watchOptions(d['watch/providers'], watchRegion(state.watchRegion, navigator.language)),
+        similar: (d.recommendations?.results || []).filter(r => r.poster_path).slice(0, 12).map(r => ({ tmdb: r, type: e.kind,
+          title: r.title || r.name, cover: `https://image.tmdb.org/t/p/w185${r.poster_path}`, key: `tmdb:${e.kind}:${r.id}` })) };
+    }
+  } catch { return null; }
+  if (got) extras.set(id, got);
+  return got;
+}
+function showExtras(x, e, watchRow, similar, reopen) {
+  // Streaming links from AniList open the service; TMDB names the services, with its own page for every option.
+  const links = x.links?.length ? x.links.map((l, i) => [i ? ', ' : '', h('a', { href: l.url, target: '_blank', rel: 'noopener' }, l.site)])
+    : x.watch ? [(x.watch.stream.length ? x.watch.stream : x.watch.other).slice(0, 5).join(', '),
+      x.watch.link ? [' · ', h('a', { href: x.watch.link, target: '_blank', rel: 'noopener' }, 'All options ↗')] : '',
+      h('span', { className: 'muted via' }, ' (JustWatch)')] : null;
+  if (links) {
+    watchRow.replaceChildren(h('dt', {}, x.watch && !x.watch.stream.length ? 'Rent or buy' : 'Watch on'), h('dd', {}, links));
+    watchRow.hidden = false;
+  }
+  if (!x.similar?.length) return;
+  const open = async (m, button) => {
+    if (m.tmdb) {
+      // A TMDB recommendation needs its full details before it can be added.
+      if (state.entries[m.key]) return editor(m.key, reopen);
+      button.disabled = true;
+      try {
+        const d = await tmdbDetails(state.tmdbKey, m.type, m.tmdb.id);
+        const media = mediaFromTmdb(m.type, d);
+        editor(media.key, reopen, newEntry({ ...media, scoreFormat: state.scoreFormat }));
+      } catch (error) { button.disabled = false; toast(error.message); }
+      return;
+    }
+    if (state.entries[m.key]) editor(m.key, reopen);
+    else editor(m.key, reopen, newEntry({ ...m, scoreFormat: state.scoreFormat }));
+  };
+  similar.replaceChildren(h('h3', {}, 'More like this'), h('div', { className: 'similar-row' }, x.similar.map(m => {
+    const mine = state.entries[m.key];
+    const b = h('button', { type: 'button', className: 'similar-item', 'aria-label': `${mine ? 'Open' : 'Add'} ${m.title}`, onclick: () => open(m, b) },
+      m.cover ? h('img', { src: m.cover, alt: '', loading: 'lazy', decoding: 'async', width: 92, height: 138 }) : h('span', { className: 'nocover' }, m.title),
+      mine && h('b', { className: 'mine' }, statusLabel(mine.status, mine.kind)),
+      h('span', { className: 'similar-title' }, m.title));
+    return b;
+  })));
+  similar.hidden = false;
 }
 
 // ---- Search and add ----
@@ -1040,7 +1132,10 @@ function addDialog(query = lastQuery) {
       }, 'data-kind': k }, label)));
   const form = h('form', { className: 'row search-form', onsubmit: event => { event.preventDefault(); input.blur(); go(); } },
     input, h('button', { className: 'primary' }, 'Search'));
-  dialog('Add a title', form, kinds, out);
+  // Browsing a season's anime, for when there is nothing to search for yet.
+  const browse = h('div', { className: 'browse' }, h('span', { className: 'muted' }, 'Browse anime: '),
+    [-1, 0, 1].map(shift => h('button', { type: 'button', onclick: () => seasonDialog(shift) }, animeSeason(new Date(), shift).label)));
+  dialog('Add a title', form, kinds, browse, out);
   recent();
   input.focus();
   if (query) go();
@@ -1119,6 +1214,64 @@ function tmdbResult(r) {
     [r.media_type === 'tv' ? 'TV' : 'Movie', date.slice(0, 4), anime && 'Anime: search under Anime to keep it with your AniList titles'].filter(Boolean).join(' · '), actions);
 }
 
+// ---- A season's anime ----
+// Most popular first. Plan adds a title to Planning in one tap; tapping the title opens it to set more first.
+const seasonPages = new Map();
+async function seasonDialog(shift = 0) {
+  const { season, year, label } = animeSeason(new Date(), shift);
+  const id = `${season}:${year}`;
+  const out = h('div', { className: 'found season-list', 'aria-live': 'polite' }, h('p', { className: 'muted' }, 'Scanning the sky…'));
+  const more = h('button', { type: 'button', hidden: true }, 'Show more');
+  const tabs = h('div', { className: 'chips kinds', role: 'radiogroup', 'aria-label': 'Season' }, [-1, 0, 1].map(n => h('button', {
+    type: 'button', role: 'radio', 'aria-checked': String(n === shift), 'aria-pressed': String(n === shift), onclick: () => n !== shift && seasonDialog(n)
+  }, animeSeason(new Date(), n).label)));
+  dialog(`${label} anime`, tabs, out, more);
+  const head = $('dialog').querySelector('.head');
+  head.prepend(h('button', { className: 'back', onclick: () => addDialog(''), 'aria-label': 'Back to Add a title' }, '‹'));
+  const back = () => seasonDialog(shift);
+  const row = m => {
+    const media = mediaFromAniList(m);
+    const sub = [formatText(media) || 'Anime', media.total && `${media.total} episodes`, media.studios[0],
+      media.next?.at && `Ep ${media.next.episode} ${day(media.next.at)}`].filter(Boolean).join(' · ');
+    const actions = h('div', { className: 'actions row' });
+    const fill = () => {
+      const mine = state.entries[media.key];
+      actions.replaceChildren(mine ? h('button', { onclick: () => editor(media.key, back) }, statusLabel(mine.status, mine.kind))
+        : h('button', { className: 'primary', 'aria-label': `Add ${media.title} to Planning`, onclick: () => {
+          const added = add(media, { status: 'PLANNING' });
+          fill();
+          toast(`Added ${media.title} to Planning`, [['Undo', () => { remove(added.key); fill(); }]]);
+        } }, 'Plan'));
+    };
+    fill();
+    const open = () => state.entries[media.key] ? editor(media.key, back) : editor(media.key, back, newEntry({ ...media, scoreFormat: state.scoreFormat }));
+    return h('div', { className: 'result' },
+      media.cover ? h('img', { src: media.cover, alt: '', loading: 'lazy', onclick: open }) : h('div', { className: 'nocover' }),
+      h('div', {}, h('h4', {}, h('button', { type: 'button', className: 'title-link', onclick: open }, media.title)), h('p', { className: 'muted' }, sub)), actions);
+  };
+  const got = seasonPages.get(id) || { media: [], page: 0, more: true };
+  seasonPages.set(id, got);
+  const show = () => {
+    out.replaceChildren(...got.media.length ? got.media.map(row) : [h('p', { className: 'muted' }, 'Nothing listed for this season yet.')]);
+    more.hidden = !got.more;
+  };
+  const load = async () => {
+    more.disabled = true;
+    try {
+      const page = await seasonAnime(season, year, got.page + 1);
+      got.page++;
+      got.media.push(...page.media.filter(m => !got.media.some(x => x.id === m.id)));
+      got.more = page.more;
+      if (out.isConnected) show();
+    } catch (error) {
+      if (out.isConnected) out.replaceChildren(h('p', { className: 'danger' }, error.message));
+    }
+    more.disabled = false;
+  };
+  more.onclick = load;
+  if (got.page) show(); else await load();
+}
+
 // ---- Settings, import, stats, lists ----
 // Settings take effect as soon as they change; there is nothing to save and nothing lost by closing.
 function settings() {
@@ -1139,6 +1292,7 @@ function settings() {
     state.swipeLeft = data.get('swipeLeft');
     state.statusPicker = data.get('statusPicker');
     state.hideListsInEditor = data.has('hideListsInEditor');
+    state.watchRegion = data.get('watchRegion');
     // The pickers for title swipes only matter while swipe actions are on.
     for (const name of ['swipeRight', 'swipeLeft']) form.elements[name].closest('label').hidden = !state.swipeActions;
     persist();
@@ -1164,7 +1318,10 @@ function settings() {
     h('label', { hidden: !state.swipeActions }, h('span', {}, 'Swipe right on a title'), h('select', { name: 'swipeRight' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeRight))),
     h('label', { hidden: !state.swipeActions }, h('span', {}, 'Swipe left on a title'), h('select', { name: 'swipeLeft' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeLeft))),
     field('TMDB API key or read access token', h('input', { name: 'tmdbKey', value: state.tmdbKey, autocomplete: 'off', spellcheck: false }), true),
-    h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'));
+    h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'),
+    field('Where to watch: country', h('select', { name: 'watchRegion' }, options([['', `Automatic (${regionName(watchRegion('', navigator.language))})`],
+      ...REGIONS.map(c => [c, regionName(c)]).sort((a, b) => a[1].localeCompare(b[1]))], state.watchRegion || '')), true),
+    h('p', { className: 'wide muted' }, 'The editor shows where a movie or show streams in this country (from JustWatch, through TMDB). For anime it lists the streaming sites AniList knows.'));
   const syncLine = () => {
     const waiting = Object.keys(state.outbox).length;
     return (signedIn() ? `Signed in as ${state.username}, so private entries sync too${state.pushChanges ? ' and changes made here go back to AniList' : ''}. `
@@ -1179,6 +1336,8 @@ function settings() {
   dialog('Settings', form,
     h('h3', {}, 'AniList'),
     synced,
+    goneTitles().length > 0 && h('p', {}, `${goneTitles().length} title${goneTitles().length === 1 ? ' is' : 's are'} no longer on your AniList. `,
+      h('button', { type: 'button', onclick: goneDialog }, 'Review')),
     h('div', { className: 'row wrap' },
       (state.username || signedIn()) && h('button', { onclick: async () => { await sync({ manual: true }); synced.textContent = syncLine(); } }, 'Sync now'),
       signedIn() && h('button', { onclick: () => { signOut('Signed out of AniList. Orrery now follows your public list.'); closeDialog(); } }, 'Sign out'),
@@ -1221,10 +1380,19 @@ function settings() {
       } }, 'Erase everything')));
 }
 
-function backup() {
+// iPhone and iPad (an iPad can call itself a Mac), where a download from a home screen app has nowhere to go.
+const apple = /iP(hone|ad|od)/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+async function backup() {
   const { tmdbKey, anilistToken, outbox, ...data } = state;
   data.entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(e)]));
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  // On an iPhone the share menu offers Save to Files (or AirDrop, Mail…); elsewhere the file downloads as before.
+  const file = typeof File === 'function' && new File([blob], 'orrery-backup.json', { type: 'application/json' });
+  if (apple && file && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Orrery backup' }); return; }
+    catch (error) { if (error.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(blob);
   h('a', { href: url, download: 'orrery-backup.json' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -1275,16 +1443,66 @@ async function sync({ manual = false } = {}) {
     const sent = await flushOutbox({ quiet: !manual });
     const got = await importAniList(state.username, state.anilistToken);
     if (signedIn()) state.username = got.name;
+    const missing = signedIn() ? missingFromAniList(state.entries, got.entries, state.outbox) : [];
     const count = applyImport(got, false);
+    const fresh = await checkGone(missing);
     await persist();
     render();
-    if (count.added || count.changed) toast(`Synced with AniList: ${count.added} new, ${count.changed} changed`);
+    if (fresh) toast(`${count.added || count.changed ? `Synced: ${count.added} new, ${count.changed} changed. ` : ''}${fresh} title${fresh === 1 ? ' is' : 's are'} no longer on your AniList`, [['Review', goneDialog]]);
+    else if (count.added || count.changed) toast(`Synced with AniList: ${count.added} new, ${count.changed} changed`);
     else if (manual && sent) toast('Up to date with AniList');
   } catch (error) {
     if (error.signedOut) signOut('Your AniList sign-in has ended. Sign in again in Settings; until then Orrery follows your public list.');
     else if (manual) toast(error.message, [['Import options', importDialog]]);
   }
   $('import').disabled = syncing = false;
+}
+
+// ---- Titles removed on AniList ----
+// A title missing from the whole signed-in list is asked about once more, one by one, before it counts as gone.
+// Gone titles stay until you choose: removing them here, or keeping them in Orrery only. Either way nothing about
+// them goes back to AniList. Returns how many are newly gone.
+async function checkGone(keys) {
+  let fresh = 0;
+  for (const key of keys.slice(0, 20)) {
+    const e = state.entries[key];
+    if (!e || e.goneFromAniList) continue;
+    try { if (await stillOnAniList(state.anilistToken, state.anilistUserId, e.id)) continue; } catch { continue; }
+    state.entries[key] = { ...e, goneFromAniList: Date.now() };
+    fresh++;
+  }
+  return fresh;
+}
+const goneTitles = () => Object.values(state.entries).filter(e => e.goneFromAniList && !e.keepHere).sort(compareTitles);
+function goneDialog() {
+  const list = goneTitles();
+  if (!list.length) return closeDialog();
+  const drop = keys => {
+    const before = keys.map(k => state.entries[k]).filter(Boolean);
+    for (const e of before) { delete state.entries[e.key]; state.deleted[e.key] = Date.now(); }
+    persist();
+    render();
+    goneDialog();
+    toast(before.length === 1 ? `Removed ${before[0].title}` : `Removed ${before.length} titles`, [['Undo', () => { before.forEach(put); if ($('dialog').open) goneDialog(); }]]);
+  };
+  const keep = keys => {
+    for (const k of keys) if (state.entries[k]) state.entries[k] = { ...state.entries[k], keepHere: true };
+    persist();
+    goneDialog();
+  };
+  dialog('Removed on AniList',
+    h('p', { className: 'muted' }, list.length === 1
+      ? 'This title was on your AniList list and is not there any more, perhaps removed on the AniList site or in another app. Orrery will not add it back to AniList.'
+      : `These ${list.length} titles were on your AniList list and are not there any more, perhaps removed on the AniList site or in another app. Orrery will not add them back to AniList.`),
+    h('div', { className: 'gone-list' }, list.map(e => h('div', { className: 'result' }, cover(e),
+      h('div', {}, h('h4', {}, e.title), h('p', { className: 'muted' }, [KINDS[e.kind], statusLabel(e.status, e.kind)].join(' · '))),
+      h('div', { className: 'row' },
+        h('button', { onclick: () => keep([e.key]) }, 'Keep'),
+        h('button', { className: 'danger', onclick: () => drop([e.key]) }, 'Remove'))))),
+    h('p', { className: 'muted' }, 'A title you keep stays in Orrery only, and changes to it are not sent to AniList. If it is added on AniList again, it syncs as usual.'),
+    list.length > 1 && h('div', { className: 'row wrap' },
+      h('button', { onclick: () => keep(list.map(e => e.key)) }, 'Keep all here'),
+      h('button', { className: 'danger', onclick: () => drop(list.map(e => e.key)) }, 'Remove all here')));
 }
 
 function ago(time) {
@@ -1324,7 +1542,7 @@ function importDialog() {
     h('div', { className: 'wide' }, check('overwrite', 'Replace changes I made here with what is on AniList', false)),
     h('button', { className: 'primary wide' }, 'Import'),
     status);
-  dialog('Import from AniList', h('p', { className: 'muted' }, 'Brings in your anime and manga with scores, statuses, progress, dates, notes, custom lists and favourites. It only reads from AniList, and afterwards Orrery syncs by itself when you open it (you can turn that off in Settings).'), form);
+  dialog('Import from AniList', h('p', { className: 'muted' }, 'Brings in your anime and manga with scores, statuses, progress, dates, notes, custom lists and favourites. Importing only reads from AniList. Afterwards Orrery syncs by itself when you open it (you can turn that off in Settings). Changes made here go back to AniList only once you sign in with AniList in Settings.'), form);
 }
 
 // A labelled bar for each row; scores read better as columns, low to high.
@@ -1715,7 +1933,11 @@ $('dialog').addEventListener('touchmove', e => {
   if (pull) return;
   const d = $('dialog');
   for (let el = e.target; el && el !== d.parentNode; el = el.parentNode) {
-    if (el.nodeType === 1 && el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return;
+    if (el.nodeType !== 1) continue;
+    const css = getComputedStyle(el);
+    if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(css.overflowY)) return;
+    // A row that scrolls sideways (More like this) keeps its own swipe.
+    if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(css.overflowX)) return;
   }
   if (e.cancelable) e.preventDefault();
 }, { passive: false });

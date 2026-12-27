@@ -98,6 +98,13 @@ export async function saveToAniList(token, input) {
   return data.SaveMediaListEntry.id;
 }
 
+// Whether a title is still on the signed-in list: AniList answers 404 for one that is not.
+export async function stillOnAniList(token, userId, mediaId) {
+  const found = await anilist(`query ($userId: Int, $mediaId: Int) { MediaList(userId: $userId, mediaId: $mediaId) { id } }`,
+    { userId, mediaId }, token).catch(error => { if (error.status === 404) return null; throw error; });
+  return !!found?.MediaList?.id;
+}
+
 export async function deleteFromAniList(token, userId, mediaId, listId) {
   if (!listId) {
     const found = await anilist(`query ($userId: Int, $mediaId: Int) { MediaList(userId: $userId, mediaId: $mediaId) { id } }`,
@@ -124,6 +131,23 @@ export async function friendsFeed(token, page, types) {
       ... on TextActivity { id type text createdAt user { id name avatar { medium } } } } } }`;
   const { Page } = await anilist(query, { page, types }, token);
   return { items: Page.activities.filter(a => a && a.user), more: Page.pageInfo.hasNextPage };
+}
+
+// A season's anime, most popular first, a page at a time.
+export async function seasonAnime(season, year, page = 1) {
+  const data = await anilist(`query ($season: MediaSeason, $year: Int, $page: Int) { Page(page: $page, perPage: 30) { pageInfo { hasNextPage }
+    media(season: $season, seasonYear: $year, type: ANIME, isAdult: false, sort: POPULARITY_DESC) { ${MEDIA} } } }`, { season, year, page });
+  return { media: data.Page.media, more: data.Page.pageInfo.hasNextPage };
+}
+
+// Where an anime streams, and titles AniList's users recommend alongside it, for the editor.
+export async function aniListExtras(id) {
+  const { Media: m } = await anilist(`query ($id: Int) { Media(id: $id) { externalLinks { site url type language }
+    recommendations(perPage: 12, sort: RATING_DESC) { nodes { rating mediaRecommendation { ${MEDIA} } } } } }`, { id });
+  return {
+    links: (m.externalLinks || []).filter(l => l.type === 'STREAMING' && /^https:\/\//.test(l.url || '')),
+    similar: (m.recommendations?.nodes || []).filter(n => n.mediaRecommendation && n.rating > 0).map(n => n.mediaRecommendation)
+  };
 }
 
 export const aniListSignInUrl = clientId => `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(clientId)}&response_type=token`;
@@ -156,5 +180,8 @@ export async function tmdb(key, path, params = {}) {
 
 export const searchTmdb = async (key, query) => (await tmdb(key, 'search/multi', { query, include_adult: false }))
   .results.filter(r => r.media_type === 'movie' || r.media_type === 'tv');
+
+// Where a movie or show streams (TMDB's data comes from JustWatch) and what TMDB recommends alongside it.
+export const tmdbExtras = (key, type, id) => tmdb(key, `${type}/${id}`, { append_to_response: 'watch/providers,recommendations' });
 
 export const tmdbDetails = (key, type, id) => tmdb(key, `${type}/${id}`, { append_to_response: 'keywords' });
