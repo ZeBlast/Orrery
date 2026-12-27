@@ -1636,6 +1636,65 @@ $('dialog').addEventListener('cancel', e => { if (e.cancelable) { e.preventDefau
 $('dialog').onpointerdown = e => { pressedOutside = outside(e); };
 $('dialog').onclick = e => { if (pressedOutside && outside(e)) closeDialog(); };
 
+// On a phone, a window can be pulled down from its top to close: it follows the finger, closes once pulled past
+// a quarter of the screen (or flicked), and springs back if let go before that.
+let pull = null, pulled = 0;
+const DRAG_ZONE = '.head, .about, .banner';
+$('dialog').addEventListener('pointerdown', e => {
+  const d = $('dialog');
+  if (e.pointerType === 'mouse' || !e.isPrimary || d.classList.contains('closing') || !matchMedia('(max-width:700px)').matches) return;
+  if (!e.target.closest(DRAG_ZONE) || d.scrollTop > 2 && !e.target.closest('.head')) return;
+  pull = { id: e.pointerId, y: e.clientY, x: e.clientX, dy: 0, t: performance.now(), v: 0, on: false };
+});
+$('dialog').addEventListener('pointermove', e => {
+  if (!pull || e.pointerId !== pull.id) return;
+  const d = $('dialog'), dy = e.clientY - pull.y;
+  if (!pull.on) {
+    if (Math.abs(e.clientX - pull.x) > 10 && Math.abs(e.clientX - pull.x) > dy) return (pull = null);
+    if (dy < 8) return;
+    pull.on = true;
+    d.setPointerCapture(e.pointerId);
+    d.classList.add('pulling');
+  }
+  const now = performance.now();
+  pull.v = (dy - pull.dy) / Math.max(1, now - pull.t);
+  pull.dy = Math.max(0, dy);
+  pull.t = now;
+  d.style.translate = `0 ${pull.dy}px`;
+  d.style.setProperty('--pull', Math.min(1, pull.dy / innerHeight));
+});
+const endPull = e => {
+  if (!pull || e.pointerId !== pull.id) return;
+  const d = $('dialog'), { on, dy, v } = pull;
+  pull = null;
+  if (!on) return;
+  pulled = Date.now();
+  d.classList.remove('pulling');
+  if (e.type !== 'pointercancel' && (dy > innerHeight * 0.25 || v > 0.5 && dy > 40)) {
+    // Carry on down from where the finger let go, then close.
+    d.classList.add('dropping');
+    d.style.translate = `0 ${innerHeight}px`;
+    d.style.setProperty('--pull', 1);
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => d.close(), reduced() ? 0 : 200);
+  } else {
+    d.classList.add('springing');
+    d.style.translate = '';
+    d.style.removeProperty('--pull');
+    setTimeout(() => d.classList.remove('springing'), 260);
+  }
+};
+$('dialog').addEventListener('pointerup', endPull);
+$('dialog').addEventListener('pointercancel', endPull);
+// A pull that started on ✕, the heart or a link does not also press it.
+$('dialog').addEventListener('click', e => { if (Date.now() - pulled < 350) { e.preventDefault(); e.stopPropagation(); } }, true);
+$('dialog').addEventListener('close', () => {
+  const d = $('dialog');
+  d.classList.remove('pulling', 'dropping', 'springing');
+  d.style.translate = '';
+  d.style.removeProperty('--pull');
+});
+
 document.onkeydown = e => {
   if ($('dialog').open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
   if (e.key === '/') { e.preventDefault(); $('query').focus(); }
