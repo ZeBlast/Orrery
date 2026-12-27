@@ -12,7 +12,7 @@ One list for anime, manga, TV shows and movies, with AniList-style statuses, sco
 - **Settings → Swiping** can make a swipe that starts on a title act on it instead. Pick what right and left do: next status (Planning to Watching to Completed, Paused or Dropped back to Watching), rate it, favourite, pause, drop, +1, or the quick menu. Undo follows each change.
 - Swipes starting at the very edge of the screen are left to Android's back gesture.
 
-The lists are Watching, Completed, Planning, Rewatching, Paused and Dropped, in that order. All, Up next, Favourites and your custom lists are hidden until you turn them on in **Settings → More lists on the main screen**; a list you create shows straight away.
+The lists are Watching, Completed, Planning, Rewatching, Paused and Dropped, in that order. All, Up next, Favourites and your custom lists are hidden until you turn them on in **Settings → More lists on the main screen**; a list you create shows straight away. New lists are made in **Settings → Custom lists**. Genres, year and country are behind the filter button beside the search; it shows how many are on.
 - Swipes starting at the very edge of the screen are left to Android's back gesture.
 
 The editor fills in what follows as you go: choosing Completed sets the count to the end and today's finish date, a first episode or Watching starts it today, and reaching the last episode marks it Completed. Each field it fills glows for a moment. Adding a title from search opens it first, so you can set its status, score and progress before **Add to my list**.

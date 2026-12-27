@@ -302,6 +302,48 @@ const distinct = field => [...new Set(Object.values(state.entries).map(e => e[fi
 // Switching lists, kinds or views slides the titles across instead of jumping. `way` is the direction
 // of a swipe: -1 brings the next list in from the right, 1 the previous one from the left.
 let slideWay = 0, centerList = false;
+
+// ---- The list highlight ----
+// One highlight sits behind the list buttons and glides between them, so during a swipe it can sit part
+// of the way between two lists, exactly as far as the page has moved.
+let pillAt = null;
+const rectOf = b => b && { x: b.offsetLeft, y: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight };
+const mix = (a, b, p) => ({ x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p, w: a.w + (b.w - a.w) * p, h: a.h + (b.h - a.h) * p });
+const scrollFor = b => b ? b.offsetLeft - ($('lists').clientWidth - b.offsetWidth) / 2 : 0;
+function placePill(r, animate) {
+  let el = $('lists').querySelector('.pill');
+  if (!el) $('lists').prepend(el = h('span', { className: 'pill', 'aria-hidden': 'true' }));
+  el.classList.toggle('moving', !!animate && !reduced());
+  el.style.width = `${r.w}px`;
+  el.style.height = `${r.h}px`;
+  el.style.transform = `translate(${r.x}px, ${r.y}px)`;
+}
+
+// Genres, year and country in one window, opened from the button beside the search.
+function filtersSheet() {
+  const all = Object.values(state.entries);
+  const apply = () => { shown = 60; render(); };
+  const genres = [...new Set(all.flatMap(e => e.genres))].sort();
+  const names = new Intl.DisplayNames(['en'], { type: 'region' });
+  const year = h('select', { 'aria-label': 'Year', onchange: ev => { filter.year = ev.target.value; apply(); } },
+    options([['', 'Any year'], ...distinct('year').reverse().map(y => [y, y])], filter.year));
+  const country = h('select', { 'aria-label': 'Country', onchange: ev => { filter.country = ev.target.value; apply(); } },
+    options([['', 'Any country'], ...distinct('country').map(c => [c, /^[A-Z]{2}$/.test(c) ? names.of(c) : c])], filter.country));
+  const chips = h('div', { className: 'chips' }, genres.map(g => h('button', {
+    type: 'button', 'aria-pressed': String(filter.genres.includes(g)),
+    onclick: ev => {
+      filter.genres = filter.genres.includes(g) ? filter.genres.filter(x => x !== g) : [...filter.genres, g];
+      ev.currentTarget.setAttribute('aria-pressed', String(filter.genres.includes(g)));
+      apply();
+    }
+  }, g)));
+  sheet('Genres and filters',
+    genres.length ? chips : h('p', { className: 'muted' }, 'Genres appear here once your list has titles.'),
+    h('div', { className: 'filter-selects' }, year, country),
+    h('div', { className: 'row sheet-actions' },
+      h('button', { onclick: () => { Object.assign(filter, { genres: [], year: '', country: '' }); apply(); filtersSheet(); } }, 'Clear filters'),
+      h('button', { className: 'primary', onclick: closeDialog }, 'Done')));
+}
 function slide(update, way = slideWay) {
   slideWay = 0;
   if (!document.startViewTransition || reduced()) return update();
@@ -316,7 +358,12 @@ function render() {
     h('button', { 'aria-pressed': String(filter.kind === k), onclick: () => slide(() => { filter.kind = k; shown = 60; render(); }) }, label)));
 
   const listButton = (label, count, on, patch) => h('button', {
-    'aria-pressed': String(on), 'data-patch': JSON.stringify(patch), onclick: () => slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); })
+    'aria-pressed': String(on), role: 'tab', 'aria-selected': String(on), 'data-patch': JSON.stringify(patch), onclick: ev => {
+      // A tapped list slides in from the side it sits on, like a swipe.
+      const all = tabs(), from = all.findIndex(b => b.getAttribute('aria-pressed') === 'true'), at = all.indexOf(ev?.currentTarget);
+      if (at >= 0 && from >= 0 && at !== from) slideWay = at > from ? -1 : 1;
+      slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); });
+    }
   }, h('span', {}, label), h('small', {}, count));
   // A list that is hidden, or was deleted since the last visit, is not left open: Watching takes its place.
   const shows = key => state.showLists.includes(key);
@@ -332,20 +379,22 @@ function render() {
     shows('favourites') && counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
     ...state.customLists.filter(name => shows(`list:${name}`)).map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })),
     shows('all') && listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite && !filter.upnext, {})].flat().filter(Boolean));
-  $('editLists').hidden = !filter.list;
-  // After a swipe, the list row scrolls sideways so the list now shown is in view.
-  const on = centerList && $('lists').querySelector('[aria-pressed=true]');
+  // The highlight slides from where it was to the list now open, and the row scrolls to keep it in view.
+  const active = $('lists').querySelector('[aria-pressed=true]');
+  const to = rectOf(active);
+  if (to) {
+    if (pillAt && !reduced()) { placePill(pillAt, false); void $('lists').offsetWidth; }
+    placePill(to, !!pillAt);
+    pillAt = to;
+    $('lists').scrollTo({ left: scrollFor(active), behavior: pillAt && !reduced() && centerList ? 'smooth' : 'auto' });
+  }
   centerList = false;
-  if (on) $('lists').scrollTo({ left: on.offsetLeft - ($('lists').clientWidth - on.offsetWidth) / 2, behavior: reduced() ? 'auto' : 'smooth' });
 
-  const genres = [...new Set(all.flatMap(e => e.genres))].sort();
-  $('genres').replaceChildren(...genres.map(g => h('button', {
-    'aria-pressed': String(filter.genres.includes(g)),
-    onclick: () => { filter.genres = filter.genres.includes(g) ? filter.genres.filter(x => x !== g) : [...filter.genres, g]; shown = 60; render(); }
-  }, g)));
-  $('year').replaceChildren(...options([['', 'Any year'], ...distinct('year').reverse().map(y => [y, y])], filter.year));
-  const names = new Intl.DisplayNames(['en'], { type: 'region' });
-  $('country').replaceChildren(...options([['', 'Any country'], ...distinct('country').map(c => [c, /^[A-Z]{2}$/.test(c) ? names.of(c) : c])], filter.country));
+  // Genres, year and country live in the filter window; the button shows how many are on.
+  const count = filter.genres.length + !!filter.year + !!filter.country;
+  $('filterCount').hidden = !count;
+  $('filterCount').textContent = count;
+  $('filters').setAttribute('aria-pressed', String(!!count));
 
   visible = select(state.entries, filter, state.scoreFormat);
   $('count').textContent = `${visible.length} title${visible.length === 1 ? '' : 's'}`;
@@ -707,6 +756,9 @@ function settings() {
           state.anilistClientId = id;
           persist().then(() => signIn(id));
         } }, 'Sign in'))),
+    h('h3', {}, 'Custom lists'),
+    h('p', { className: 'muted' }, 'Make, rename or delete your own lists. A list you make shows on the main screen; others can be turned on above.'),
+    h('div', { className: 'row wrap' }, h('button', { onclick: listsDialog }, state.customLists.length ? 'New list or edit lists' : 'New list')),
     h('h3', {}, 'On your phone'),
     h('p', { className: 'muted' }, 'Add Orrery to your home screen to open it like an app: in Safari use Share → Add to Home Screen, in Chrome use the menu → Add to Home screen. On iPhone and iPad the home screen app keeps its own library, separate from Safari, so add it before you import, or back up and restore. Safari may also erase a website’s data if you do not visit for a while.'),
     h('h3', {}, 'Backup'),
@@ -899,12 +951,11 @@ $('emptyAdd').onclick = () => addDialog('');
 $('online').onclick = () => { searchKind = 'all'; addDialog(filter.query.trim()); };
 $('stats').onclick = statsDialog;
 $('settings').onclick = settings;
-$('newList').onclick = listsDialog;
-$('editLists').onclick = listsDialog;
+$('filters').onclick = filtersSheet;
 $('file').onchange = e => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = ''; };
 $('query').oninput = e => { filter.query = e.target.value; shown = 60; render(); };
 $('reverse').onclick = () => { filter.reverse = !filter.reverse; shown = 60; render(); };
-for (const id of ['sort', 'year', 'country']) $(id).onchange = e => { filter[id] = e.target.value; shown = 60; render(); };
+$('sort').onchange = e => { filter.sort = e.target.value; shown = 60; render(); };
 $('view').onclick = () => slide(() => { state.view = state.view === 'grid' ? 'rows' : 'grid'; persist(); render(); });
 $('more').onclick = showMore;
 // Load the next titles before the end of the list is reached.
@@ -977,13 +1028,42 @@ function movePages(dx, animate) {
   results.style.transform = dx ? `translateX(${dx}px)` : '';
   if (box) box.style.transform = `translateX(${dx - Number(box.dataset.way) * gap}px)`;
 }
+// Moves the highlight part of the way to the list being swiped to, `p` from 0 to 1, with the row following.
+function pillToward(tab, p) {
+  const active = $('lists').querySelector('[aria-pressed=true]');
+  if (!active) return;
+  const r = tab ? mix(rectOf(active), rectOf(tab), p) : rectOf(active);
+  placePill(r, false);
+  pillAt = r;
+  $('lists').scrollLeft = scrollFor(active) + (tab ? (scrollFor(tab) - scrollFor(active)) * p : 0);
+  $('lists').classList.toggle('handoff', !!tab && p >= 0.5);
+  tabs().forEach(b => b.classList.toggle('coming', b === tab && p >= 0.5));
+}
+function pillBack() {
+  const active = $('lists').querySelector('[aria-pressed=true]');
+  $('lists').classList.remove('handoff');
+  tabs().forEach(b => b.classList.remove('coming'));
+  if (!active) return;
+  placePill(pillAt = rectOf(active), true);
+  $('lists').scrollTo({ left: scrollFor(active), behavior: reduced() ? 'auto' : 'smooth' });
+}
+
+// A list change that is still sliding into place; a new swipe finishes it at once instead of waiting.
+let pending = null;
+const settle = () => { if (pending) { const run = pending; pending = null; run(); } };
+
 function pageTo(tab, way) {
   const results = $('results');
+  placePill(pillAt = rectOf(tab), true);
+  $('lists').scrollTo({ left: scrollFor(tab), behavior: reduced() ? 'auto' : 'smooth' });
+  let timer;
   const finish = () => {
+    clearTimeout(timer);
+    pending = null;
+    $('lists').classList.remove('handoff');
     $('peek')?.remove();
     results.style.transition = 'none';
     results.style.transform = '';
-    centerList = true;
     Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, JSON.parse(tab.dataset.patch));
     shown = 60;
     render();
@@ -993,7 +1073,8 @@ function pageTo(tab, way) {
   };
   if (reduced() || !$('peek')) return finish();
   movePages(way * (results.offsetWidth + 24), true);
-  setTimeout(finish, 240);
+  pending = finish;
+  timer = setTimeout(finish, 240);
 }
 
 // Press and hold a title for its quick menu. A right click does the same with a mouse.
@@ -1012,7 +1093,10 @@ document.addEventListener('pointerdown', e => {
     navigator.vibrate?.(15);
     quickMenu(held.dataset.key);
   }, 550);
-  if (e.pointerType === 'mouse' || !e.isPrimary || $('dialog').open || $('peek')) return;
+  if (e.pointerType === 'mouse' || !e.isPrimary || $('dialog').open) return;
+  // Never wait for the last change to finish sliding: it jumps into place and the new swipe starts.
+  settle();
+  if ($('peek') && !pending) { $('peek').remove(); movePages(0, false); }
   if (e.clientX < EDGE || e.clientX > innerWidth - EDGE) return;
   if (!e.target.closest('main, header') || e.target.closest('#lists, input, select, textarea, details, #toast')) return;
   const card = state.swipeActions && e.target.closest('#results .card');
@@ -1046,7 +1130,7 @@ document.addEventListener('pointermove', e => {
   }
   // With no list on that side, the titles only give a little.
   movePages(swipe.tab ? dx : dx * 0.25, false);
-  tabs().forEach(b => b.classList.toggle('coming', b === swipe.tab && Math.abs(dx) >= FAR));
+  pillToward(swipe.tab, Math.min(1, Math.abs(dx) / ($('results').offsetWidth + 24)));
 }, { passive: true });
 const endSwipe = cancelled => e => {
   stopHold();
@@ -1057,7 +1141,6 @@ const endSwipe = cancelled => e => {
   if (axis !== 'x') return;
   swallowClick = Date.now();
   const done = !cancelled && Math.abs(dx) >= FAR;
-  tabs().forEach(b => b.classList.remove('coming'));
   if (card) {
     card.classList.remove('dragging');
     card.style.transform = '';
@@ -1074,7 +1157,9 @@ const endSwipe = cancelled => e => {
     pageTo(tab, way);
   } else {
     movePages(0, true);
-    setTimeout(() => { if (!swipe) $('peek')?.remove(); }, 240);
+    pillBack();
+    const box = $('peek');
+    setTimeout(() => { if (box && box === $('peek') && !swipe) box.remove(); }, 240);
   }
 };
 document.addEventListener('pointerup', endSwipe(false));

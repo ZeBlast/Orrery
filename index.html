@@ -27,18 +27,14 @@
 </header>
 <main>
   <aside>
-    <input id="query" type="search" enterkeyhint="search" placeholder="Filter your list" aria-label="Filter your list">
-    <div id="lists"></div>
-    <div class="row list-tools">
-      <button id="newList">New list</button>
-      <button id="editLists" hidden>Edit lists</button>
+    <div class="search-row">
+      <input id="query" type="search" enterkeyhint="search" placeholder="Filter your list" aria-label="Filter your list">
+      <button id="filters" type="button" aria-label="Genres and filters" title="Genres and filters">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <b id="filterCount" hidden></b>
+      </button>
     </div>
-    <details>
-      <summary>Genres and filters</summary>
-      <div id="genres" class="chips"></div>
-      <select id="year" aria-label="Year"></select>
-      <select id="country" aria-label="Country"></select>
-    </details>
+    <div id="lists" role="tablist" aria-label="Lists"></div>
   </aside>
   <section>
     <div class="row bar">
