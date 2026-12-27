@@ -7,9 +7,10 @@ One list for anime, manga, TV shows and movies, with AniList-style statuses, sco
 3. **Add title**: search movies, TV (whole series or single seasons), anime or manga.
 
 **On a phone:**
-- Swipe a title **right** to do its action: +1 episode or chapter, Start, Watched (a movie), Rewatch (finished) or Resume (paused or dropped). Undo is in the message that follows.
-- Swipe a title **left**, or press and hold it, for the quick menu: every status, Edit details and Remove.
-- Swipe **anywhere else** on the main screen, left or right, to move between your lists.
+- Swipe left or right anywhere on the main screen to move to the next or previous list. The next list slides in beside the open one as you swipe; let go past halfway-ish to switch, or early to stay.
+- Press and hold a title for its quick menu: every status, Edit details and Remove.
+- **Settings → Swiping** can make a swipe that starts on a title act on it instead. Pick what right and left do: next status (Planning to Watching to Completed, Paused or Dropped back to Watching), rate it, favourite, pause, drop, +1, or the quick menu. Undo follows each change.
+- Swipes starting at the very edge of the screen are left to Android's back gesture.
 
 The lists are Watching, Completed, Planning, Rewatching, Paused and Dropped, in that order. All, Up next, Favourites and your custom lists are hidden until you turn them on in **Settings → More lists on the main screen**; a list you create shows straight away.
 - Swipes starting at the very edge of the screen are left to Android's back gesture.

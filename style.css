@@ -114,6 +114,10 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 .rows .foot { grid-area:foot; min-height:0; justify-content:flex-end; gap:12px; }
 .rows .step { margin-left:0; }
 
+/* Paging between lists: the next list waits beside the open one and both follow the finger. */
+main > section { position:relative; overflow-x:clip; }
+#peek { position:absolute; pointer-events:none; }
+#lists button.coming { border-color:var(--accent); }
 /* Swipes: the page still scrolls up and down; side-to-side moves are left to Orrery. */
 header, main { touch-action:pan-y pinch-zoom; }
 #lists { position:relative; touch-action:auto; }

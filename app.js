@@ -9,7 +9,9 @@ const $ = id => document.getElementById(id);
 const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
   anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
-  showLists: [] });
+  showLists: [],
+  // Swiping pages between lists unless swipe actions on titles are turned on.
+  swipeActions: false, swipeRight: 'next', swipeLeft: 'menu' });
 let state = blank();
 const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
@@ -110,13 +112,13 @@ function put(entry) {
 }
 
 // A change made straight from a card, which can be taken back.
-function quick(key, patch) {
+function quick(key, patch, message) {
   const before = state.entries[key];
   bumped = key;
   change(key, patch);
   const e = state.entries[key];
   const done = e.status === 'COMPLETED' && before.status !== 'COMPLETED';
-  toast(done ? `Finished ${e.title}` : e.progress !== before.progress ? `${e.title}: ${e.progress}` : `${statusLabel(e.status, e.kind)}: ${e.title}`,
+  toast(message || (done ? `Finished ${e.title}` : e.favourite !== before.favourite ? `${e.favourite ? 'Favourite' : 'No longer a favourite'}: ${e.title}` : null) || (e.progress !== before.progress ? `${e.title}: ${e.progress}` : `${statusLabel(e.status, e.kind)}: ${e.title}`),
     [...done ? [['Rate it', () => editor(key)]] : [], ['Undo', () => put(before)]]);
 }
 
@@ -279,7 +281,7 @@ function card(e) {
   const bump = bumped === e.key;
   if (bump) bumped = '';
   return h('article', { className: `card ${e.status.toLowerCase()}${bump ? ' bump' : ''}`, 'data-key': e.key,
-    oncontextmenu: ev => { ev.preventDefault(); quickMenu(e.key); } },
+    oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
     h('button', { className: 'open', onclick: () => editor(e.key), 'aria-label': `Edit ${e.title}` }, cover(e),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
@@ -314,7 +316,7 @@ function render() {
     h('button', { 'aria-pressed': String(filter.kind === k), onclick: () => slide(() => { filter.kind = k; shown = 60; render(); }) }, label)));
 
   const listButton = (label, count, on, patch) => h('button', {
-    'aria-pressed': String(on), onclick: () => slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); })
+    'aria-pressed': String(on), 'data-patch': JSON.stringify(patch), onclick: () => slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); })
   }, h('span', {}, label), h('small', {}, count));
   // A list that is hidden, or was deleted since the last visit, is not left open: Watching takes its place.
   const shows = key => state.showLists.includes(key);
@@ -652,6 +654,9 @@ function settings() {
     state.tmdbKey = data.get('tmdbKey').trim();
     if (signedIn()) state.pushChanges = data.has('pushChanges');
     state.showLists = data.getAll('showList');
+    state.swipeActions = data.has('swipeActions');
+    state.swipeRight = data.get('swipeRight');
+    state.swipeLeft = data.get('swipeLeft');
     persist();
     render();
     closeDialog();
@@ -665,6 +670,11 @@ function settings() {
       h('p', { className: 'muted' }, 'Watching, Completed, Planning, Rewatching, Paused and Dropped show, in that order, whenever they hold titles. Turn on any of these too:'),
       h('div', { className: 'checks' }, [['all', 'All'], ['upnext', 'Up next'], ['favourites', 'Favourites'], ...state.customLists.map(n => [`list:${n}`, n])]
         .map(([key, label]) => h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'showList', value: key, checked: state.showLists.includes(key) }), label)))),
+    h('div', { className: 'wide' }, h('span', { className: 'label' }, 'Swiping'),
+      h('p', { className: 'muted' }, 'Swiping left or right moves between your lists. Turn this on to make a swipe that starts on a title act on that title instead. Pressing and holding a title always opens its quick menu.'),
+      check('swipeActions', 'Swipe on a title to act on it', state.swipeActions)),
+    field('Swipe right on a title', h('select', { name: 'swipeRight' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeRight))),
+    field('Swipe left on a title', h('select', { name: 'swipeLeft' }, options(Object.entries(TITLE_SWIPES).map(([k, a]) => [k, a.label]), state.swipeLeft))),
     field('TMDB API key or read access token', h('input', { name: 'tmdbKey', value: state.tmdbKey, autocomplete: 'off', spellcheck: false }), true),
     h('p', { className: 'wide muted' }, 'For movie and TV search. Make a free account at themoviedb.org, then open Settings → API. The key stays in this browser and is left out of backups.'),
     h('button', { className: 'primary wide' }, 'Save'));
@@ -901,72 +911,170 @@ $('more').onclick = showMore;
 new IntersectionObserver(([entry]) => entry.isIntersecting && showMore(), { rootMargin: '600px' }).observe($('more'));
 
 // ---- Swipes, for fingers only ----
-// On a card: right does its action (+1, Start, Watched, Rewatch, Resume), left opens the quick menu.
-// Anywhere else on the main screen: left and right move to the next or previous list.
-// Touches that start at the very edge of the screen are left alone for Android's back gesture,
-// and an up-and-down move is left to scrolling.
+// By default a sideways swipe anywhere on the main screen pages to the next or previous list: the titles
+// follow the finger with the next list coming in beside them, and it snaps over on letting go, or springs
+// back if the swipe was short. With swipe actions turned on in Settings, a swipe that starts on a title
+// acts on it instead. Touches that start at the very edge of the screen are left to Android's back
+// gesture, and an up-and-down move is left to scrolling.
 const EDGE = 28, DECIDE = 10, FAR = 84;
 let swipe = null, swallowClick = 0;
+
+// What a swipe on a title can do, when swipe actions are on.
+const nextStatus = { PLANNING: 'CURRENT', CURRENT: 'COMPLETED', REPEATING: 'COMPLETED', PAUSED: 'CURRENT', DROPPED: 'CURRENT', COMPLETED: 'REPEATING' };
+const TITLE_SWIPES = {
+  next: { label: 'Next status', hint: e => statusLabel(nextStatus[e.status], e.kind), run: key => quick(key, { status: nextStatus[state.entries[key].status] }) },
+  score: { label: 'Rate it', hint: () => 'Rate', run: key => scoreSheet(key) },
+  favourite: { label: 'Favourite', hint: e => e.favourite ? 'Unfavourite' : '♥', run: key => quick(key, { favourite: !state.entries[key].favourite }) },
+  pause: { label: 'Pause', hint: e => e.status === 'PAUSED' ? '' : 'Pause', run: key => state.entries[key].status !== 'PAUSED' && quick(key, { status: 'PAUSED' }) },
+  drop: { label: 'Drop', hint: e => e.status === 'DROPPED' ? '' : 'Drop', run: key => state.entries[key].status !== 'DROPPED' && quick(key, { status: 'DROPPED' }) },
+  plus: { label: '+1, Start or Watched', hint: e => cardAction(e)?.[0] || '', run: key => { const a = cardAction(state.entries[key]); if (a) quick(key, a[2]); } },
+  menu: { label: 'Quick menu', hint: () => 'More', run: key => quickMenu(key) }
+};
+const titleSwipe = dx => TITLE_SWIPES[dx > 0 ? state.swipeRight : state.swipeLeft] || TITLE_SWIPES.menu;
+
+// Score buttons in your score format, for rating straight from a swipe.
+function scoreSheet(key) {
+  const e = state.entries[key], f = state.scoreFormat;
+  const values = f === 'POINT_100' ? Array.from({ length: 10 }, (_, i) => (i + 1) * 10) : Array.from({ length: Math.ceil(FORMATS[f].max) }, (_, i) => i + 1);
+  const now = convertScore(e.score, e.scoreFormat, f);
+  sheet(`Rate ${e.title}`, h('div', { className: 'chips status-chips' }, values.map(v => h('button', {
+    'aria-pressed': String(Math.round(now) === v), onclick: () => { closeDialog(); quick(key, { score: v, scoreFormat: f }, `Rated ${e.title} ${showScore(v, f)}`); }
+  }, showScore(v, f)))));
+}
+
 function hint(card, dx) {
   let tag = card.querySelector('.swipe-hint');
   if (!tag) card.append(tag = h('div', { className: 'swipe-hint', 'aria-hidden': 'true' }));
   const e = state.entries[card.dataset.key];
-  const act = e && swipeAction(e);
-  tag.textContent = dx > 0 ? act?.[0] || '' : 'More';
+  tag.textContent = e ? titleSwipe(dx).hint(e) : '';
   tag.className = `swipe-hint ${dx > 0 ? 'right' : 'left'}${Math.abs(dx) >= FAR ? ' ready' : ''}`;
   tag.style.opacity = Math.min(1, Math.abs(dx) / FAR);
 }
+
+// The list buttons, in order, and the one beside the open list in a direction (-1 next, 1 previous).
+const tabs = () => [...$('lists').querySelectorAll('button')];
+function neighbour(way) {
+  const all = tabs(), at = all.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+  return all[at - way] || null;
+}
+// A preview of the next list beside the open one, built from the same cards.
+function peek(tab, way) {
+  const patch = JSON.parse(tab.dataset.patch);
+  const f = { ...filter, status: '', list: '', favourite: false, upnext: false, ...patch };
+  const results = $('results');
+  const box = h('div', { id: 'peek', className: state.view, 'aria-hidden': 'true' },
+    select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
+  box.style.top = `${results.offsetTop}px`;
+  box.style.left = `${results.offsetLeft}px`;
+  box.style.width = `${results.offsetWidth}px`;
+  box.dataset.way = way;
+  results.after(box);
+  return box;
+}
+function movePages(dx, animate) {
+  const results = $('results'), box = $('peek'), gap = results.offsetWidth + 24;
+  for (const el of [results, box]) if (el) el.style.transition = animate ? 'transform .24s cubic-bezier(.2,.8,.2,1)' : 'none';
+  results.style.transform = dx ? `translateX(${dx}px)` : '';
+  if (box) box.style.transform = `translateX(${dx - Number(box.dataset.way) * gap}px)`;
+}
+function pageTo(tab, way) {
+  const results = $('results');
+  const finish = () => {
+    $('peek')?.remove();
+    results.style.transition = 'none';
+    results.style.transform = '';
+    centerList = true;
+    Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, JSON.parse(tab.dataset.patch));
+    shown = 60;
+    render();
+    // A long list scrolled far down starts the next one at its top.
+    const top = results.getBoundingClientRect().top + scrollY - 120;
+    if (scrollY > top) scrollTo({ top: Math.max(0, top) });
+  };
+  if (reduced() || !$('peek')) return finish();
+  movePages(way * (results.offsetWidth + 24), true);
+  setTimeout(finish, 240);
+}
+
+// Press and hold a title for its quick menu. A right click does the same with a mouse.
+let holdTimer = 0, holdAt = null;
+const stopHold = () => clearTimeout(holdTimer);
+// Any real movement means a scroll or a swipe, not a hold.
+document.addEventListener('pointermove', e => { if (holdAt && Math.hypot(e.clientX - holdAt[0], e.clientY - holdAt[1]) > DECIDE) stopHold(); }, { passive: true });
 document.addEventListener('pointerdown', e => {
   swipe = null;
-  if (e.pointerType === 'mouse' || !e.isPrimary || $('dialog').open) return;
+  stopHold();
+  const held = e.pointerType !== 'mouse' && e.isPrimary && !$('dialog').open && e.target.closest('#results .card');
+  holdAt = [e.clientX, e.clientY];
+  if (held) holdTimer = setTimeout(() => {
+    swipe = null;
+    swallowClick = Date.now();
+    navigator.vibrate?.(15);
+    quickMenu(held.dataset.key);
+  }, 550);
+  if (e.pointerType === 'mouse' || !e.isPrimary || $('dialog').open || $('peek')) return;
   if (e.clientX < EDGE || e.clientX > innerWidth - EDGE) return;
-  const card = e.target.closest('#results .card');
-  if (!card && (!e.target.closest('main, header') || e.target.closest('#lists, input, select, textarea, details, #toast'))) return;
-  swipe = { card, x: e.clientX, y: e.clientY, id: e.pointerId, axis: '', dx: 0 };
+  if (!e.target.closest('main, header') || e.target.closest('#lists, input, select, textarea, details, #toast')) return;
+  const card = state.swipeActions && e.target.closest('#results .card');
+  swipe = { card, x: e.clientX, y: e.clientY, id: e.pointerId, axis: '', dx: 0, tab: null, way: 0 };
 }, { passive: true });
 document.addEventListener('pointermove', e => {
   if (!swipe || e.pointerId !== swipe.id) return;
   const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
   if (!swipe.axis) {
     if (Math.hypot(dx, dy) < DECIDE) return;
+    stopHold();
     swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
     if (swipe.axis === 'y') return (swipe = null);
   }
   swipe.dx = dx;
   if (swipe.card) {
-    // The card follows the finger, slowing past the point where letting go acts.
+    // The title follows the finger, slowing past the point where letting go acts.
     const pull = Math.abs(dx) <= FAR ? dx : Math.sign(dx) * (FAR + (Math.abs(dx) - FAR) * 0.35);
     swipe.card.classList.add('dragging');
     swipe.card.style.transform = `translateX(${pull}px)`;
     hint(swipe.card, dx);
+    return;
   }
+  if (reduced()) return;
+  const way = dx < 0 ? -1 : 1;
+  if (way !== swipe.way) {
+    $('peek')?.remove();
+    swipe.way = way;
+    swipe.tab = neighbour(way);
+    if (swipe.tab) peek(swipe.tab, way);
+  }
+  // With no list on that side, the titles only give a little.
+  movePages(swipe.tab ? dx : dx * 0.25, false);
+  tabs().forEach(b => b.classList.toggle('coming', b === swipe.tab && Math.abs(dx) >= FAR));
 }, { passive: true });
 const endSwipe = cancelled => e => {
+  stopHold();
   if (!swipe || e.pointerId !== swipe.id) return;
   const { card, dx, axis } = swipe;
+  let { tab } = swipe;
   swipe = null;
   if (axis !== 'x') return;
   swallowClick = Date.now();
   const done = !cancelled && Math.abs(dx) >= FAR;
+  tabs().forEach(b => b.classList.remove('coming'));
   if (card) {
     card.classList.remove('dragging');
     card.style.transform = '';
     card.querySelector('.swipe-hint')?.remove();
     if (!done) return;
     navigator.vibrate?.(12);
-    const key = card.dataset.key, entry = state.entries[key];
-    if (dx < 0) return quickMenu(key);
-    const act = entry && swipeAction(entry);
-    if (act) quick(key, act[2]);
-  } else if (done) {
-    const buttons = [...$('lists').querySelectorAll('button')];
-    const at = buttons.findIndex(b => b.getAttribute('aria-pressed') === 'true');
-    const next = buttons[at + (dx < 0 ? 1 : -1)];
-    if (!next) return;
+    titleSwipe(dx).run(card.dataset.key);
+    return;
+  }
+  const way = dx < 0 ? -1 : 1;
+  tab ||= reduced() && done ? neighbour(way) : null;
+  if (done && tab) {
     navigator.vibrate?.(8);
-    slideWay = dx < 0 ? -1 : 1;
-    centerList = true;
-    next.onclick();
+    pageTo(tab, way);
+  } else {
+    movePages(0, true);
+    setTimeout(() => { if (!swipe) $('peek')?.remove(); }, 240);
   }
 };
 document.addEventListener('pointerup', endSwipe(false));
