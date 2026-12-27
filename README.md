@@ -27,6 +27,8 @@ After the first import, Orrery syncs with AniList by itself when you open or ret
 
 The sign-in lasts a year and stays in this browser; it is left out of backups.
 
+**Friends** (with AniList sign-in) shows what the people you follow on AniList watched, read and posted, newest first, like AniList's home page. It only reads: nothing is liked, replied to or posted. Tap a title to add it or open it. Turn the list off in Settings.
+
 **Up next** lists what you are following with episodes out that you have not seen, then what airs soonest. Air dates come from AniList for anime and from TMDB for TV. A whole series counts in seasons and episodes (S2 E5), and the editor can jump to a season and episode.
 
 **Stats** show time spent on each kind, how your scores spread, what you finished each year and your statuses. The ↓ button beside the sort reverses the order (A to Z becomes Z to A, newest first becomes oldest first). On a computer, press `/` to filter your list and `N` to add a title. The app opens offline once it has been visited.

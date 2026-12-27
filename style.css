@@ -155,6 +155,25 @@ main > section { position:relative; overflow-x:clip; }
 .compact .foot { font-size:12px; min-height:0; }
 .compact .step { padding:0 10px; min-height:32px !important; min-width:0 !important; font-size:12.5px; }
 .compact .score { font-size:11px; padding:1px 6px; }
+/* Friends: one update per line, poster on the left, newest first. */
+.feed { display:flex; flex-direction:column; gap:8px; max-width:720px; }
+.feed-top { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:12.5px; }
+.activity { display:grid; grid-template-columns:52px minmax(0,1fr); gap:12px; align-items:start; padding:10px; background:var(--glass); border:1px solid var(--line); border-radius:14px; }
+.activity.text { grid-template-columns:minmax(0,1fr); }
+.activity:nth-child(n+25) { content-visibility:auto; contain-intrinsic-size:auto 100px; }
+.activity .poster { padding:0; border:0; border-radius:8px; overflow:hidden; background:var(--raised); width:52px; min-height:0 !important; min-width:0 !important; }
+.activity .poster img, .activity .poster .nocover { display:block; width:52px; height:78px; object-fit:cover; }
+.who { display:flex; align-items:center; gap:8px; font-size:13px; min-width:0; }
+.who b { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.who time { margin-left:auto; font-size:12px; flex:none; }
+.avatar { width:24px; height:24px; border-radius:50%; object-fit:cover; flex:none; background:var(--raised); }
+.what { margin-top:4px; font-size:14px; }
+.title-link { display:inline; padding:0; min-height:0 !important; min-width:0 !important; background:none; border:0; border-radius:0; color:var(--accent); font-weight:700; text-align:left; position:relative; }
+/* The title reads as a link but takes a full-size tap. */
+.title-link::after { content:''; position:absolute; left:-4px; right:-4px; top:50%; height:44px; translate:0 -50%; }
+.post { margin-top:4px; font-size:14px; white-space:pre-line; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; overflow:hidden; overflow-wrap:anywhere; }
+.feed-note { padding:18px 4px; display:flex; flex-direction:column; gap:8px; align-items:flex-start; }
+.feed-more { height:1px; }
 /* Search and the filter button share one line. */
 .search-row { display:flex; gap:8px; align-items:center; }
 .search-row input { flex:1; min-width:0; }

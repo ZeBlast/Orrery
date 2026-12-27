@@ -116,6 +116,16 @@ export async function setAniListFavourite(token, kind, mediaId, on) {
     { id: mediaId }, token);
 }
 
+// What the people you follow have watched, read and posted, newest first, a page at a time. Reading only.
+export async function friendsFeed(token, page, types) {
+  const query = `query ($page: Int, $types: [ActivityType]) { Page(page: $page, perPage: 25) { pageInfo { hasNextPage }
+    activities(isFollowing: true, type_in: $types, sort: ID_DESC) {
+      ... on ListActivity { id type status progress createdAt user { id name avatar { medium } } media { ${MEDIA} } }
+      ... on TextActivity { id type text createdAt user { id name avatar { medium } } } } } }`;
+  const { Page } = await anilist(query, { page, types }, token);
+  return { items: Page.activities.filter(a => a && a.user), more: Page.pageInfo.hasNextPage };
+}
+
 export const aniListSignInUrl = clientId => `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(clientId)}&response_type=token`;
 
 export async function searchAniList(search, type) {

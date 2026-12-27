@@ -1,7 +1,7 @@
 import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER,
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
-  setAniListFavourite, aniListSignInUrl } from './api.js';
+  setAniListFavourite, aniListSignInUrl, friendsFeed } from './api.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
 
@@ -15,7 +15,7 @@ const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], ad
   // The editor's status as a slider, or as a dropdown menu.
   statusPicker: 'slider' });
 let state = blank();
-const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
+const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, friends: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
 const VIEW = 'shelf-view';
 const VIEWS = ['grid', 'compact', 'rows'];
@@ -28,8 +28,8 @@ const VIEW_ICONS = {
 };
 const PLURAL = { anime: 'Anime', manga: 'Manga', tv: 'TV', movie: 'Movies' };
 try {
-  const { kind, status, list, favourite, upnext, sort, reverse } = JSON.parse(localStorage.getItem(VIEW)) || {};
-  Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, upnext, sort, reverse }).filter(([, v]) => v !== undefined)));
+  const { kind, status, list, favourite, upnext, friends, sort, reverse } = JSON.parse(localStorage.getItem(VIEW)) || {};
+  Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, upnext, friends, sort, reverse }).filter(([, v]) => v !== undefined)));
 } catch { /* start with everything shown */ }
 
 // Re-fetches ageing movie and TV details, and drops any that cannot be renewed in time.
@@ -416,6 +416,75 @@ function slide(update, way = slideWay) {
   document.startViewTransition(update).finished.finally(() => delete document.documentElement.dataset.slide);
 }
 
+// ---- Friends: the AniList feed of the people you follow, read only ----
+const feed = { items: [], page: 0, more: true, loading: false, at: 0, error: '', kind: null };
+const FEED_TYPES = { anime: ['ANIME_LIST', 'TEXT'], manga: ['MANGA_LIST', 'TEXT'], '': ['ANIME_LIST', 'MANGA_LIST', 'TEXT'] };
+async function loadFeed(reset) {
+  if (feed.loading || !signedIn()) return;
+  if (reset || feed.kind !== filter.kind) Object.assign(feed, { items: [], page: 0, more: true, error: '', kind: filter.kind });
+  if (!feed.more || !FEED_TYPES[filter.kind]) return;
+  feed.loading = true;
+  showFeed();
+  try {
+    const got = await friendsFeed(state.anilistToken, feed.page + 1, FEED_TYPES[filter.kind]);
+    if (feed.kind !== filter.kind) return;
+    feed.page++;
+    feed.items.push(...got.items.filter(a => !feed.items.some(b => b.id === a.id)));
+    feed.more = got.more;
+    feed.at = Date.now();
+  } catch (error) {
+    feed.error = error.message;
+    if (error.signedOut) signOut('Your AniList sign-in has ended. Sign in again in Settings to see your friends.');
+  } finally {
+    feed.loading = false;
+    showFeed();
+  }
+}
+// Only the feed is redrawn as pages arrive, never the whole screen.
+const showFeed = () => { if (filter.friends && $('results').classList.contains('feed') && !pending) $('results').replaceChildren(...feedView()); };
+// AniList posts are written in its own markup; here they show as plain text, with spoilers kept hidden.
+const postText = text => (text || '').replace(/img\d*%?\(([^)]*)\)/gi, '').replace(/(youtube|webm)\(([^)]*)\)/gi, '').replace(/~!([\s\S]*?)!~/g, '[spoiler]')
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/[_*~#>`]{1,3}/g, '')
+  .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\n{2,}/g, '\n').trim();
+// A title in the feed opens in the editor: to change it if it is on your list, or to add it.
+function openFeedMedia(m) {
+  const media = mediaFromAniList(m);
+  if (state.entries[media.key]) editor(media.key);
+  else editor(media.key, null, newEntry({ ...media, scoreFormat: state.scoreFormat }));
+}
+function activity(a) {
+  const who = h('p', { className: 'who' },
+    a.user.avatar?.medium ? h('img', { className: 'avatar', src: a.user.avatar.medium, alt: '', loading: 'lazy', decoding: 'async', width: 24, height: 24 }) : h('span', { className: 'avatar' }),
+    h('b', {}, a.user.name), h('time', { className: 'muted', datetime: new Date(a.createdAt * 1000).toISOString() }, ago(a.createdAt * 1000)));
+  if (a.type === 'TEXT') return h('article', { className: 'activity text' }, h('div', {}, who, h('p', { className: 'post' }, postText(a.text))));
+  if (!a.media) return null;
+  const title = a.media.title.userPreferred || a.media.title.romaji;
+  const did = (a.progress ? `${a.status} ${a.progress} of` : a.status) || '';
+  const open = () => openFeedMedia(a.media);
+  return h('article', { className: 'activity' },
+    h('button', { className: 'poster', onclick: open, 'aria-label': `Open ${title}` },
+      a.media.coverImage?.large ? h('img', { src: a.media.coverImage.large, alt: '', loading: 'lazy', decoding: 'async', width: 52, height: 78 }) : h('span', { className: 'nocover' })),
+    h('div', {}, who, h('p', { className: 'what' }, `${did.charAt(0).toUpperCase()}${did.slice(1)} `, h('button', { className: 'title-link', onclick: open }, title))));
+}
+function feedView(limit) {
+  if (!signedIn()) return [h('div', { className: 'feed-note' },
+    h('p', {}, 'Friends shows what the people you follow on AniList have watched, read and posted.'),
+    h('p', { className: 'muted' }, 'Sign in with AniList in Settings to see it.'),
+    limit ? null : h('button', { className: 'primary', onclick: settings }, 'Open Settings'))];
+  if (!FEED_TYPES[filter.kind]) return [h('p', { className: 'feed-note muted' }, 'Friends covers anime and manga only, since that is what AniList shares. Pick All, Anime or Manga to see it.')];
+  const items = (limit ? feed.items.slice(0, limit) : feed.items).map(activity).filter(Boolean);
+  if (limit) return items.length ? items : [h('p', { className: 'feed-note muted' }, 'Loading your friends…')];
+  const end = feed.loading ? h('p', { className: 'feed-note muted' }, feed.items.length ? 'Loading more…' : 'Loading your friends…')
+    : feed.error ? h('div', { className: 'feed-note' }, h('p', { className: 'danger' }, feed.error), h('button', { onclick: () => loadFeed(!feed.items.length) }, 'Try again'))
+    : !feed.items.length ? h('p', { className: 'feed-note muted' }, 'Nothing yet. Follow people on AniList and their updates show here.')
+    : feed.more ? h('div', { className: 'feed-more' }) : h('p', { className: 'feed-note muted' }, 'That is everything for now.');
+  // More loads by itself as the end of the feed comes into view.
+  if (end.className === 'feed-more') new IntersectionObserver((seen, watcher) => { if (seen.some(x => x.isIntersecting)) { watcher.disconnect(); loadFeed(); } }, { rootMargin: '600px' }).observe(end);
+  const top = h('div', { className: 'feed-top' }, h('span', { className: 'muted' }, feed.at ? `Updated ${ago(feed.at)}` : ''),
+    h('button', { type: 'button', disabled: feed.loading, onclick: () => loadFeed(true) }, 'Refresh'));
+  return [top, ...items, end];
+}
+
 // The list row fades at an edge with more lists past it, so it is clear the row scrolls.
 function fadeLists() {
   const row = $('lists');
@@ -441,15 +510,15 @@ function render() {
       const all = tabs(), from = all.findIndex(b => b.getAttribute('aria-pressed') === 'true'), at = all.indexOf(ev?.currentTarget);
       if (at >= 0 && from >= 0 && at !== from) slideWay = at > from ? -1 : 1;
       centerList = true;
-      slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); });
+      slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false }, patch); shown = 60; render(); });
     }
   }, h('span', {}, label), h('small', {}, count));
   // A list that is hidden, or was deleted since the last visit, is not left open: Watching takes its place.
   const shows = key => state.showLists.includes(key);
-  const allOpen = !filter.status && !filter.list && !filter.favourite && !filter.upnext;
+  const allOpen = !filter.status && !filter.list && !filter.favourite && !filter.upnext && !filter.friends;
   if (filter.list && !(state.customLists.includes(filter.list) && shows(`list:${filter.list}`)) || filter.upnext && !shows('upnext')
-    || filter.favourite && !shows('favourites') || allOpen && !shows('all'))
-    Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false });
+    || filter.favourite && !shows('favourites') || filter.friends && !shows('friends') || allOpen && !shows('all'))
+    Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false });
   // Empty statuses are left out, unless one is the list being shown.
   // Every list in the row always shows, empty or not, so the row never shifts while you swipe along it.
   const counted = (label, items, on, patch) => [listButton(label, items.length, on, patch)];
@@ -460,7 +529,8 @@ function render() {
     shows('upnext') && counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
     shows('favourites') && counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
     ...state.customLists.filter(name => shows(`list:${name}`)).map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })),
-    shows('all') && listButton('All', inKind.length, !filter.status && !filter.list && !filter.favourite && !filter.upnext, {})].flat().filter(Boolean));
+    shows('all') && listButton('All', inKind.length, allOpen, {}),
+    shows('friends') && listButton('Friends', '', filter.friends, { friends: true })].flat().filter(Boolean));
   // The highlight slides from where it was to the list now open, and the row scrolls to keep it in view.
   $('lists').scrollLeft = rowScroll;
   $('lists').classList.remove('settling');
@@ -486,19 +556,30 @@ function render() {
   $('count').textContent = `${visible.length} title${visible.length === 1 ? '' : 's'}`;
   const focused = document.activeElement?.closest('.card');
   const wasStep = document.activeElement?.classList.contains('step');
+  if (filter.friends) {
+    // The Friends list shows the AniList feed of the people you follow instead of titles.
+    $('count').textContent = 'Friends';
+    $('results').className = 'feed';
+    $('results').replaceChildren(...feedView());
+    $('more').hidden = $('none').hidden = $('empty').hidden = true;
+    if (signedIn() && !feed.loading && (feed.kind !== filter.kind || !feed.error && (!feed.items.length && feed.more || Date.now() - feed.at > 2 * 60e3))) loadFeed(true);
+  } else {
   $('results').className = state.view === 'compact' ? 'grid compact' : state.view;
   $('results').replaceChildren(...visible.slice(0, shown).map(cardFor));
   if (focused) $('results').querySelector(`[data-key="${CSS.escape(focused.dataset.key)}"] ${wasStep ? '.step' : '.open'}`)?.focus({ preventScroll: true });
   $('more').hidden = visible.length <= shown;
   $('empty').hidden = all.length > 0;
   $('none').hidden = !all.length || visible.length > 0;
+  }
   const plain = !filter.query.trim() && !filter.genres.length && !filter.year && !filter.country;
   $('none').textContent = !plain ? 'Nothing here matches. Try another search or filter.'
     : filter.status === 'CURRENT' ? `Nothing you're ${filter.kind === 'manga' ? 'reading' : 'watching'} right now. Swipe over to Planning to start something, or add a title.`
     : filter.status ? `Nothing in ${statusLabel(filter.status, filter.kind)} yet.`
     : 'No stars here yet. Try another list.';
   const query = filter.query.trim();
-  $('online').hidden = !query;
+  $('online').hidden = !query || filter.friends;
+  // Sorting and views do not apply to the feed.
+  $('tools').hidden = filter.friends;
   $('online').textContent = `Search everywhere for “${query}”`;
   // The view button shows the view it switches to next: grid, then a smaller grid, then a list.
   const nextView = VIEWS[(VIEWS.indexOf(state.view) + 1) % VIEWS.length];
@@ -516,8 +597,8 @@ function render() {
   $('reverse').setAttribute('aria-label', filter.reverse ? 'Order reversed. Show the usual order' : 'Reverse the order');
   $('reverse').setAttribute('aria-pressed', String(filter.reverse));
   try {
-    const { kind, status, list, favourite, upnext, sort, reverse } = filter;
-    localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, upnext, sort, reverse }));
+    const { kind, status, list, favourite, upnext, friends, sort, reverse } = filter;
+    localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, upnext, friends, sort, reverse }));
   } catch { /* the view is just not remembered */ }
 }
 
@@ -976,7 +1057,7 @@ function settings() {
     signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)),
     h('div', { className: 'wide' }, h('span', { className: 'label' }, 'More lists on the main screen'),
       h('p', { className: 'muted' }, 'Watching, Completed, Planning, Rewatching, Paused and Dropped always show, in that order. Turn on any of these too:'),
-      h('div', { className: 'checks' }, [['all', 'All'], ['upnext', 'Up next'], ['favourites', 'Favourites'], ...state.customLists.map(n => [`list:${n}`, n])]
+      h('div', { className: 'checks' }, [['all', 'All'], ['upnext', 'Up next'], ['favourites', 'Favourites'], ['friends', 'Friends (needs AniList sign-in)'], ...state.customLists.map(n => [`list:${n}`, n])]
         .map(([key, label]) => h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'showList', value: key, checked: state.showLists.includes(key) }), label)))),
     h('div', { className: 'wide' }, h('span', { className: 'label' }, 'Swiping'),
       h('p', { className: 'muted' }, 'Swiping left or right moves between your lists. Turn this on to make a swipe that starts on a title act on that title instead. Pressing and holding a title always opens its quick menu.'),
@@ -1279,10 +1360,12 @@ function neighbour(way) {
 // A preview of the next list beside the open one, built from the same cards.
 function peek(tab, way) {
   const patch = JSON.parse(tab.dataset.patch);
-  const f = { ...filter, status: '', list: '', favourite: false, upnext: false, ...patch };
+  const f = { ...filter, status: '', list: '', favourite: false, upnext: false, friends: false, ...patch };
   const results = $('results');
-  const box = h('div', { id: 'peek', className: $('results').className, 'aria-hidden': 'true' },
-    select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
+  const box = f.friends
+    ? h('div', { id: 'peek', className: 'feed', 'aria-hidden': 'true' }, feedView(8))
+    : h('div', { id: 'peek', className: state.view === 'compact' ? 'grid compact' : state.view, 'aria-hidden': 'true' },
+      select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
   box.style.top = `${results.offsetTop}px`;
   box.style.left = `${results.offsetLeft}px`;
   box.style.width = `${results.offsetWidth}px`;
@@ -1337,7 +1420,7 @@ function pageTo(tab, way, m = measure(tab)) {
     $('peek')?.remove();
     results.style.transition = 'none';
     results.style.transform = '';
-    Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, JSON.parse(tab.dataset.patch));
+    Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false }, JSON.parse(tab.dataset.patch));
     shown = 60;
     render();
     // A long list scrolled far down starts the next one at its top.
@@ -1484,6 +1567,8 @@ navigator.serviceWorker?.register('sw.js').catch(() => {});
 
 try {
   state = { ...blank(), ...await load() };
+  // The Friends list is new: it shows once by itself, and can be turned off in Settings like the other extra lists.
+  if (!state.friendsShown) { state.friendsShown = true; if (!state.showLists.includes('friends')) state.showLists = [...state.showLists, 'friends']; }
 } catch {
   // Do not render an empty library that a later save would write over the real one.
   toast('Your library could not be read. Reload the page, and check that this browser allows storage.');
