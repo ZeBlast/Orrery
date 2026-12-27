@@ -15,7 +15,7 @@ const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], ad
   // The editor's status as a slider, or as a dropdown menu.
   statusPicker: 'slider' });
 let state = blank();
-const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, friends: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
+const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, friends: false, home: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
 const VIEW = 'shelf-view';
 const VIEWS = ['grid', 'compact', 'rows'];
@@ -29,8 +29,11 @@ const VIEW_ICONS = {
 };
 const PLURAL = { anime: 'Anime', manga: 'Manga', tv: 'TV', movie: 'Movies' };
 try {
-  const { kind, status, list, favourite, upnext, friends, sort, reverse } = JSON.parse(localStorage.getItem(VIEW)) || {};
-  Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, upnext, friends, sort, reverse }).filter(([, v]) => v !== undefined)));
+  const saved = JSON.parse(localStorage.getItem(VIEW));
+  const { kind, status, list, favourite, upnext, friends, home, sort, reverse } = saved || {};
+  // On a computer Orrery opens on its home page the first time.
+  if (!saved && !matchMedia('(max-width:700px)').matches) filter.home = true;
+  Object.assign(filter, Object.fromEntries(Object.entries({ kind, status, list, favourite, upnext, friends, home, sort, reverse }).filter(([, v]) => v !== undefined)));
 } catch { /* start with everything shown */ }
 
 // Re-fetches ageing movie and TV details, and drops any that cannot be renewed in time.
@@ -268,11 +271,10 @@ const scoreText = e => showScore(convertScore(e.score, e.scoreFormat, state.scor
 const progressText = e => e.kind === 'movie' ? '' : e.seasons && e.progress ? seLabel(seasonEpisode(e.seasons, e.progress)) : `${e.progress} / ${e.total || '?'}`;
 const day = (time, withTime) => new Date(time).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...withTime && { hour: 'numeric', minute: '2-digit' } });
 // The next episode, or how many are out that you have not seen.
+// The next episode's date, wherever the title shows, for anything not finished.
 function nextText(e) {
-  const out = behind(e);
-  if (out) return `${out} new episode${out === 1 ? '' : 's'} out`;
   const at = nextAt(e);
-  if (!at || !['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'].includes(e.status)) return '';
+  if (!at || at < Date.now() - 864e5 || e.status === 'COMPLETED') return '';
   const which = e.seasons && e.next.season ? `S${e.next.season} E${e.next.seasonEpisode}` : `Ep ${e.next.episode}`;
   return `${which} · ${day(at, e.next.at)}`;
 }
@@ -309,23 +311,29 @@ function card(e) {
   if (bump) bumped = '';
   // A tap anywhere on the card opens the editor, except on its own +1 button. Swipes and holds never count as taps.
   return h('article', { className: `card ${e.status.toLowerCase()}${bump ? ' bump' : ''}`, 'data-key': e.key,
-    onclick: ev => { if (!ev.target.closest('.step')) editor(e.key); },
+    onclick: ev => { if (!ev.target.closest('.step, .heart-btn')) editor(e.key); },
     oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
     h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e),
       behind(e) > 0 && h('b', { className: 'badge' }, `${behind(e)} new`),
-      e.favourite && h('b', { className: 'fav-mark', title: 'Favourite', innerHTML: HEART.on }),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
       h('h3', { title: e.title }, e.title),
       h('p', { className: 'meta muted' }, [KINDS[e.kind], e.year].filter(Boolean).join(' · ')),
       h('p', { className: 'genres muted' }, e.genres.join(', ')),
       h('p', { className: 'status' }, statusLabel(e.status, e.kind)),
-      // Episodes out that you have not seen show as a badge on the poster, so the cards stay in line.
-      !behind(e) && nextText(e) && h('p', { className: 'next' }, nextText(e)),
+      // Episodes out that you have not seen show as a badge on the poster; the next one's date shows here.
+      nextText(e) && h('p', { className: 'next' }, `Next: ${nextText(e)}`),
+      // In list view on a computer, the extra room shows more about the title.
+      h('p', { className: 'extra muted' }, [KINDS[e.kind], formatText(e), e.airSeason ? `${e.airSeason[0]}${e.airSeason.slice(1).toLowerCase()} ${e.year || ''}` : '', e.studios.join(', '),
+        e.total && e.kind !== 'movie' ? `${e.total} ${e.kind === 'manga' ? 'chapters' : 'episodes'}` : '', e.duration && e.kind === 'movie' ? runtime(e.duration) : '', e.average ? `Average ${e.average}%` : ''].filter(Boolean).join(' · ')),
       h('div', { className: 'orbit', style: `--done:${e.total ? Math.min(100, e.progress / e.total * 100) : 0}%` }, h('i')),
       h('div', { className: 'foot' },
         h('span', {}, progressText(e)),
-        action && h('button', { className: 'step', 'aria-label': action[1], onclick: () => quick(e.key, action[2]) }, action[0]))));
+        action && h('button', { className: 'step', 'aria-label': action[1], onclick: () => quick(e.key, action[2]) }, action[0]),
+        // A heart on every title: an outline, or filled for a favourite. A tap changes it at once.
+        h('button', { className: e.favourite ? 'heart-btn on' : 'heart-btn', innerHTML: HEART[e.favourite ? 'on' : 'off'],
+          'aria-label': e.favourite ? `${e.title} is a favourite. Remove from favourites` : `Add ${e.title} to favourites`, 'aria-pressed': String(!!e.favourite),
+          onclick: () => change(e.key, { favourite: !e.favourite }) }))));
 }
 
 const options = (values, current) => values.map(([value, label]) => h('option', { value, selected: String(value) === String(current) }, label));
@@ -443,7 +451,26 @@ async function loadFeed(reset) {
   }
 }
 // Only the feed is redrawn as pages arrive, never the whole screen.
-const showFeed = () => { if (filter.friends && $('results').classList.contains('feed') && !pending) $('results').replaceChildren(...feedView()); };
+const showFeed = () => {
+  if (pending) return;
+  if (filter.friends && $('results').classList.contains('feed')) $('results').replaceChildren(...feedView());
+  else if (filter.home && $('results').classList.contains('home')) $('results').querySelector('.home-feed')?.replaceChildren(...feedView());
+};
+// The computer home page: your friends on the left; on the right what you are watching, then the next episodes
+// of titles you plan to watch, soonest first.
+function homeView() {
+  const mine = Object.values(state.entries).filter(e => (!filter.kind || e.kind === filter.kind) && !e.hidden);
+  const watching = select(state.entries, { ...filter, home: false, status: 'CURRENT', query: '' }, state.scoreFormat);
+  const soon = mine.filter(e => e.status === 'PLANNING' && nextAt(e) && nextAt(e) > Date.now() - 864e5).sort((a, b) => nextAt(a) - nextAt(b));
+  const list = (items, empty) => items.length ? h('div', { className: 'rows home-rows' }, items.map(cardFor)) : h('p', { className: 'muted home-empty' }, empty);
+  return [
+    h('section', { className: 'home-col' }, h('h2', {}, 'Friends'), h('div', { className: 'feed home-feed' }, feedView())),
+    h('section', { className: 'home-col' },
+      h('h2', {}, filter.kind === 'manga' ? 'Reading' : 'Watching', h('small', { className: 'muted' }, ` ${watching.length}`)),
+      list(watching, `Nothing you're ${filter.kind === 'manga' ? 'reading' : 'watching'} right now.`),
+      h('h2', {}, 'Coming up from Planning', h('small', { className: 'muted' }, ` ${soon.length}`)),
+      list(soon, 'No air dates yet for the titles you plan to watch.'))];
+}
 // AniList posts are written in its own markup; here they show as plain text, with spoilers kept hidden.
 const postText = text => (text || '').replace(/img\d*%?\(([^)]*)\)/gi, '').replace(/(youtube|webm)\(([^)]*)\)/gi, '').replace(/~!([\s\S]*?)!~/g, '[spoiler]')
   .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/[_*~#>`]{1,3}/g, '')
@@ -488,6 +515,11 @@ function feedView(limit) {
 }
 
 // The list row fades at an edge with more lists past it, so it is clear the row scrolls.
+function fitAside() {
+  const aside = document.querySelector('aside');
+  aside.classList.toggle('pinned', aside.scrollHeight + 100 < innerHeight);
+}
+addEventListener('resize', fitAside);
 function fadeLists() {
   const row = $('lists');
   row.classList.toggle('more-left', row.scrollLeft > 4);
@@ -512,21 +544,24 @@ function render() {
       const all = tabs(), from = all.findIndex(b => b.getAttribute('aria-pressed') === 'true'), at = all.indexOf(ev?.currentTarget);
       if (at >= 0 && from >= 0 && at !== from) slideWay = at > from ? -1 : 1;
       centerList = true;
-      slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false }, patch); shown = 60; render(); });
+      slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false, home: false }, patch); shown = 60; render(); });
     }
   }, h('span', {}, label), h('small', {}, count));
   // A list that is hidden, or was deleted since the last visit, is not left open: Watching takes its place.
   const shows = key => state.showLists.includes(key);
-  const allOpen = !filter.status && !filter.list && !filter.favourite && !filter.upnext && !filter.friends;
+  // The home page is for a computer; on a phone, Watching opens in its place.
+  if (filter.home && matchMedia('(max-width:700px)').matches) Object.assign(filter, { home: false, status: 'CURRENT' });
+  const allOpen = !filter.status && !filter.list && !filter.favourite && !filter.upnext && !filter.friends && !filter.home;
   if (filter.list && !(state.customLists.includes(filter.list) && shows(`list:${filter.list}`)) || filter.upnext && !shows('upnext')
     || filter.favourite && !shows('favourites') || filter.friends && !shows('friends') || allOpen && !shows('all'))
-    Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false });
+    Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false, home: false });
   // Empty statuses are left out, unless one is the list being shown.
   // Every list in the row always shows, empty or not, so the row never shifts while you swipe along it.
   const counted = (label, items, on, patch) => [listButton(label, items.length, on, patch)];
   // Rebuilding the row would scroll it back to the start for a moment, so its scroll is put back at once.
   const rowScroll = $('lists').scrollLeft;
   $('lists').replaceChildren(...[
+    Object.assign(listButton('Home', '', filter.home, { home: true }), { className: 'home-tab' }),
     ...STATUSES.flatMap(s => counted(statusLabel(s, filter.kind), inKind.filter(e => e.status === s && !e.hidden), filter.status === s, { status: s })),
     shows('upnext') && counted('Up next', inKind.filter(e => isUpNext(e)), filter.upnext, { upnext: true }),
     shows('favourites') && counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
@@ -547,6 +582,7 @@ function render() {
   }
   centerList = false;
   fadeLists();
+  fitAside();
 
   // Genres, year and country live in the filter window; the button shows how many are on.
   const count = filter.genres.length + !!filter.year + !!filter.country;
@@ -558,7 +594,14 @@ function render() {
   $('count').textContent = `${visible.length} title${visible.length === 1 ? '' : 's'}`;
   const focused = document.activeElement?.closest('.card');
   const wasStep = document.activeElement?.classList.contains('step');
-  if (filter.friends) {
+  if (filter.home) {
+    $('count').textContent = 'Home';
+    $('results').className = 'home';
+    $('results').replaceChildren(...homeView());
+    $('more').hidden = $('none').hidden = true;
+    $('empty').hidden = all.length > 0;
+    if (signedIn() && !feed.loading && (feed.kind !== filter.kind || !feed.error && (!feed.items.length && feed.more || Date.now() - feed.at > 2 * 60e3))) loadFeed(true);
+  } else if (filter.friends) {
     // The Friends list shows the AniList feed of the people you follow instead of titles.
     $('count').textContent = 'Friends';
     $('results').className = 'feed';
@@ -581,7 +624,7 @@ function render() {
   const query = filter.query.trim();
   $('online').hidden = !query || filter.friends;
   // Sorting and views do not apply to the feed.
-  $('tools').hidden = filter.friends;
+  $('tools').hidden = filter.friends || filter.home;
   $('online').textContent = `Search everywhere for “${query}”`;
   // The view button shows the view it switches to next: grid, then a smaller grid, then a list.
   const nextView = VIEWS[(VIEWS.indexOf(state.view) + 1) % VIEWS.length];
@@ -599,8 +642,8 @@ function render() {
   $('reverse').setAttribute('aria-label', filter.reverse ? 'Order reversed. Show the usual order' : 'Reverse the order');
   $('reverse').setAttribute('aria-pressed', String(filter.reverse));
   try {
-    const { kind, status, list, favourite, upnext, friends, sort, reverse } = filter;
-    localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, upnext, friends, sort, reverse }));
+    const { kind, status, list, favourite, upnext, friends, home, sort, reverse } = filter;
+    localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, upnext, friends, home, sort, reverse }));
   } catch { /* the view is just not remembered */ }
 }
 
@@ -797,7 +840,8 @@ function description(text) {
     more.textContent = open ? 'Less ▴' : 'More ▾';
     more.setAttribute('aria-expanded', String(open));
   } }, 'More ▾');
-  requestAnimationFrame(() => { more.hidden = p.scrollHeight <= p.clientHeight + 1; });
+  // A description short enough to show whole gets no fade and no More.
+  requestAnimationFrame(() => { const fits = p.scrollHeight <= p.clientHeight + 1; more.hidden = fits; if (fits) p.classList.remove('clamped'); });
   return h('div', { className: 'blurb' }, p, more);
 }
 
@@ -1330,7 +1374,7 @@ $('view').onclick = () => slide(() => { state.view = VIEWS[(VIEWS.indexOf(state.
 // On a phone the sort, order and view buttons join the search on one line, leaving more of the screen for titles.
 const phone = matchMedia('(max-width:700px)');
 const placeTools = () => (phone.matches ? document.querySelector('.search-row') : document.querySelector('.bar')).append($('tools'));
-phone.addEventListener('change', placeTools);
+phone.addEventListener('change', () => { placeTools(); render(); });
 placeTools();
 $('more').onclick = showMore;
 // Load the next titles before the end of the list is reached.
@@ -1378,7 +1422,7 @@ function hint(card, dx) {
 }
 
 // The list buttons, in order, and the one beside the open list in a direction (-1 next, 1 previous).
-const tabs = () => [...$('lists').querySelectorAll('button')];
+const tabs = () => [...$('lists').querySelectorAll('button')].filter(b => b.offsetParent !== null);
 function neighbour(way) {
   const all = tabs(), at = all.findIndex(b => b.getAttribute('aria-pressed') === 'true');
   return all[at - way] || null;
@@ -1386,9 +1430,10 @@ function neighbour(way) {
 // A preview of the next list beside the open one, built from the same cards.
 function peek(tab, way) {
   const patch = JSON.parse(tab.dataset.patch);
-  const f = { ...filter, status: '', list: '', favourite: false, upnext: false, friends: false, ...patch };
+  const f = { ...filter, status: '', list: '', favourite: false, upnext: false, friends: false, home: false, ...patch };
   const results = $('results');
-  const box = f.friends
+  const box = f.home ? h('div', { id: 'peek', 'aria-hidden': 'true' })
+    : f.friends
     ? h('div', { id: 'peek', className: 'feed', 'aria-hidden': 'true' }, feedView(8))
     : h('div', { id: 'peek', className: state.view === 'compact' ? 'grid compact' : state.view, 'aria-hidden': 'true' },
       select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
@@ -1446,7 +1491,7 @@ function pageTo(tab, way, m = measure(tab)) {
     $('peek')?.remove();
     results.style.transition = 'none';
     results.style.transform = '';
-    Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false }, JSON.parse(tab.dataset.patch));
+    Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false, home: false }, JSON.parse(tab.dataset.patch));
     shown = 60;
     render();
     // A long list scrolled far down starts the next one at its top.

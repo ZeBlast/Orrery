@@ -120,7 +120,42 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 .rows .foot { grid-area:foot; min-height:0; justify-content:flex-end; gap:12px; }
 .rows .step { margin-left:0; }
 /* On a wide screen a list row stops at a readable width, so the progress and +1 sit near the title. */
-@media (min-width:701px) { #results.rows, #peek.rows { max-width:920px; } }
+/* List view on a computer: the extra width shows more about each title, in columns. */
+.extra { display:none; }
+@media (min-width:701px) {
+  #results.rows .info, #peek.rows .info { grid-template-columns:minmax(0,2.2fr) minmax(0,1.3fr) minmax(120px,1fr) auto;
+    grid-template-areas:"title status orbit foot" "extra next orbit foot" "genres next orbit foot"; column-gap:28px; row-gap:2px; padding:10px 16px; }
+  #results.rows .extra, #peek.rows .extra { display:block; grid-area:extra; }
+  #results.rows .meta, #peek.rows .meta { display:none; }
+  #results.rows .status, #peek.rows .status { text-align:left; align-self:end; }
+  #results.rows .next, #peek.rows .next { align-self:start; }
+  #results.rows .orbit, #peek.rows .orbit { align-self:center; margin:0; }
+  #results.rows .foot, #peek.rows .foot { align-self:center; }
+  #results.rows .open, #peek.rows .open { width:64px; }
+}
+/* A heart on every title: on the poster's corner in the grids, beside +1 in list view. */
+.heart-btn { flex:none; display:grid; place-items:center; width:36px; height:36px; padding:0; min-height:0 !important; min-width:0 !important; border-radius:50%; color:var(--fav); background:none; border-color:transparent; }
+.heart-btn svg { width:20px; height:20px; transition:scale .2s cubic-bezier(.2,.8,.2,1.6); }
+.heart-btn:active svg { scale:1.3; }
+.heart-btn[aria-pressed=true] { background:none !important; border-color:transparent !important; color:var(--fav) !important; }
+.grid .heart-btn { position:absolute; right:4px; top:4px; background:#070a18b3 !important; width:34px; height:34px; }
+.grid .heart-btn svg { width:18px; height:18px; }
+/* The tap area reaches 44px around the heart without covering more of the poster. */
+.heart-btn::after { content:''; position:absolute; inset:-5px; }
+.heart-btn { position:relative; }
+.grid .heart-btn { position:absolute; }
+.compact .heart-btn { width:28px; height:28px; right:3px; top:3px; }
+.compact .heart-btn svg { width:15px; height:15px; }
+.rows .badge { right:auto; }
+/* Home page on a computer: friends on the left, watching and what airs soon from Planning on the right. */
+#results.home { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:28px; align-items:start; }
+.home-col { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.home-col h2 { font-size:24px; margin-top:6px; }
+.home-col h2 small { font:600 14px Manrope, system-ui, sans-serif; }
+.home-col .feed { max-width:none; }
+.home-feed .activity { grid-template-columns:40px minmax(0,1fr); padding:8px 10px; }
+.home-feed .activity .poster, .home-feed .activity .poster img, .home-feed .activity .poster .nocover { width:40px; height:60px; }
+.home-empty { padding:6px 2px 14px; }
 
 /* Paging between lists: the next list waits beside the open one and both follow the finger. */
 main > section { position:relative; overflow-x:clip; }
@@ -318,10 +353,6 @@ code { overflow-wrap:anywhere; }
 .head .heart svg { transition:scale .2s cubic-bezier(.2,.8,.2,1.6); }
 .head .heart:active svg { scale:1.25; }
 /* Favourites carry a small filled heart on the poster, in every view. */
-.fav-mark { position:absolute; right:6px; top:6px; width:26px; height:26px; display:grid; place-items:center; border-radius:50%; background:#070a18cc; color:var(--fav); }
-.fav-mark svg { width:16px; height:16px; }
-.rows .fav-mark, .compact .fav-mark { right:3px; top:3px; width:20px; height:20px; }
-.rows .fav-mark svg, .compact .fav-mark svg { width:12px; height:12px; }
 .head .back { flex:none; padding:0; width:40px; font-size:22px; line-height:1; order:-1; }
 .search-form input { flex:1; }
 .kinds { margin-top:8px !important; }
@@ -365,7 +396,9 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
 @media (min-width:701px) and (min-height:501px) {
   /* A blur behind a header that stays put has to be redone on every frame of scrolling, so it is a solid tint here. */
   header { position:sticky; top:0; backdrop-filter:none; background:color-mix(in srgb, var(--panel) 94%, transparent); }
-  aside { position:sticky; top:84px; max-height:calc(100dvh - 100px); overflow-y:auto; }
+  /* The side list grows with the lists you show and never scrolls by itself; it stays in view while the page
+     scrolls only when it fits the screen. */
+  aside.pinned { position:sticky; top:84px; }
 }
 
 /* Fingers: 44px targets, and 16px text so iOS does not zoom into a focused field. */
@@ -430,6 +463,7 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
   /* Phone grid: shorter posters and no genre line, so more titles fit on the screen. */
   .grid:not(.compact) .open img, .grid:not(.compact) .open .nocover { aspect-ratio:4/5; }
   .grid .genres { display:none; }
+  .home-tab { display:none !important; }
   .info { padding:7px 10px 9px; }
   /* The sort, order and view buttons sit beside the search as icons, and the title count, already on each list, goes. */
   #count { display:none; }
