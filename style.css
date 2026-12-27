@@ -17,7 +17,7 @@
 * { box-sizing:border-box; margin:0; padding:0; }
 [hidden] { display:none !important; }
 html { background:var(--bg); }
-body { font:500 14px/1.45 Manrope, system-ui, sans-serif; color:var(--text); min-height:100dvh; display:flex; flex-direction:column; }
+body { font:500 14px/1.35 Manrope, system-ui, sans-serif; color:var(--text); min-height:100dvh; display:flex; flex-direction:column; }
 body::before { content:''; position:fixed; inset:0; z-index:-2; pointer-events:none; background:radial-gradient(60% 50% at 85% 8%, var(--nebula-a), transparent), radial-gradient(70% 60% at 0% 100%, var(--nebula-b), transparent); }
 #sky { position:fixed; top:0; left:0; width:100%; z-index:-1; pointer-events:none; color:var(--text); }
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
@@ -66,7 +66,12 @@ summary { cursor:pointer; color:var(--muted); }
 .card.current { --tone:var(--current); } .card.repeating { --tone:var(--repeating); } .card.completed { --tone:var(--completed); }
 .card.paused { --tone:var(--paused); } .card.dropped { --tone:var(--dropped); }
 /* Only a real pointer hovers: on a touch screen the glow would stick to the last card tapped. */
-@media (hover:hover) { .card:hover { border-color:var(--tone); box-shadow:0 8px 28px color-mix(in srgb, var(--tone) 28%, transparent); translate:0 -3px; } }
+/* Only the border and a small lift on hover: a soft shadow there has to be redrawn on every move of the mouse. */
+@media (hover:hover) { .card:hover { border-color:var(--tone); translate:0 -3px; } }
+/* Titles beyond the first two screens are not drawn until scrolled near, which keeps a long list quick on a big screen.
+   The first ones are always drawn, so switching lists stays smooth. */
+.card:nth-child(n+25) { content-visibility:auto; contain-intrinsic-size:auto 340px; }
+.rows .card { contain-intrinsic-size:auto 110px; }
 .open { position:relative; border:0; border-radius:0; padding:0; background:var(--raised); }
 .open img, .open .nocover { display:block; width:100%; aspect-ratio:2/3; object-fit:cover; }
 .open .nocover { display:grid; }
@@ -187,7 +192,7 @@ dialog.closing::backdrop { animation:dim .17s ease-in reverse forwards; }
 @keyframes rise { from { opacity:0; translate:0 14px; scale:.98; } }
 @keyframes sink { to { opacity:0; translate:0 14px; scale:.98; } }
 @keyframes dim { from { opacity:0; } }
-dialog::backdrop { background:#04061099; backdrop-filter:blur(3px); }
+dialog::backdrop { background:#040610bb; }
 html:has(dialog[open]) { overflow:hidden; }
 dialog > * + * { margin-top:12px; }
 .head { display:flex; justify-content:space-between; gap:12px; align-items:start; }
@@ -217,7 +222,7 @@ code { overflow-wrap:anywhere; }
 .facts a { font-size:13px; }
 .about .facts a { display:inline; line-height:inherit; min-width:0; }
 .blurb { position:relative; }
-.description { white-space:pre-line; font-size:13.5px; line-height:1.45; color:color-mix(in srgb, var(--text) 85%, var(--muted)); }
+.description { white-space:pre-line; font-size:13.5px; line-height:1.4; color:color-mix(in srgb, var(--text) 85%, var(--muted)); }
 .description.clamped { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; }
 .more-text { padding:0 2px; min-height:0 !important; min-width:0 !important; background:none; border:0; color:var(--accent); font-size:13px; font-weight:600; line-height:28px; }
 
@@ -276,7 +281,8 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
 
 /* On a computer the header and lists stay in view while the titles scroll. */
 @media (min-width:701px) and (min-height:501px) {
-  header { position:sticky; top:0; }
+  /* A blur behind a header that stays put has to be redone on every frame of scrolling, so it is a solid tint here. */
+  header { position:sticky; top:0; backdrop-filter:none; background:color-mix(in srgb, var(--panel) 94%, transparent); }
   aside { position:sticky; top:84px; max-height:calc(100dvh - 100px); overflow-y:auto; }
 }
 

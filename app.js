@@ -252,7 +252,8 @@ async function refreshAnime() {
   } catch { /* offline: the next check tries again */ }
 }
 
-const cover = e => e.cover ? h('img', { src: e.cover, alt: '', loading: 'lazy' }) : h('div', { className: 'nocover' }, e.title);
+// Posters load as they come into view and decode off the main thread; the size is known up front, so nothing jumps.
+const cover = e => e.cover ? h('img', { src: e.cover, alt: '', loading: 'lazy', decoding: 'async', width: 230, height: 345 }) : h('div', { className: 'nocover' }, e.title);
 const scoreText = e => showScore(convertScore(e.score, e.scoreFormat, state.scoreFormat), state.scoreFormat);
 // A whole series reads as the last episode seen, S2 E5; the bar under it shows how far through the series that is.
 const progressText = e => e.kind === 'movie' ? '' : e.seasons && e.progress ? seLabel(seasonEpisode(e.seasons, e.progress)) : `${e.progress} / ${e.total || '?'}`;
@@ -281,6 +282,17 @@ const swipeAction = e => cardAction(e)
   : ['PAUSED', 'DROPPED'].includes(e.status) ? ['Resume', `Resume ${e.title}`, { status: 'CURRENT' }] : null);
 
 let bumped = '';
+// A card already drawn is reused while its title, the score format and the day stay the same, so a +1, a sync or
+// a list switch builds only the cards that changed instead of every card on the screen.
+const drawn = new Map();
+function cardFor(e) {
+  const stamp = `${e.updatedAt}|${state.scoreFormat}|${new Date().toDateString()}`;
+  const had = drawn.get(e.key);
+  if (had && had.e === e && had.stamp === stamp && bumped !== e.key) { had.el.classList.remove('bump'); return had.el; }
+  const el = card(e);
+  drawn.set(e.key, { e, stamp, el });
+  return el;
+}
 function card(e) {
   const action = cardAction(e);
   const score = scoreText(e);
@@ -455,7 +467,7 @@ function render() {
   const focused = document.activeElement?.closest('.card');
   const wasStep = document.activeElement?.classList.contains('step');
   $('results').className = state.view;
-  $('results').replaceChildren(...visible.slice(0, shown).map(card));
+  $('results').replaceChildren(...visible.slice(0, shown).map(cardFor));
   if (focused) $('results').querySelector(`[data-key="${CSS.escape(focused.dataset.key)}"] ${wasStep ? '.step' : '.open'}`)?.focus({ preventScroll: true });
   $('more').hidden = visible.length <= shown;
   $('empty').hidden = all.length > 0;
@@ -486,7 +498,7 @@ function render() {
 
 function showMore() {
   if (visible.length <= shown) return;
-  $('results').append(...visible.slice(shown, shown + 60).map(card));
+  $('results').append(...visible.slice(shown, shown + 60).map(cardFor));
   shown += 60;
   $('more').hidden = visible.length <= shown;
 }
@@ -664,7 +676,8 @@ function facts(e) {
 // The full description, cut to a few lines with More to open the rest when it is longer than that.
 function description(text) {
   if (!text) return null;
-  const p = h('p', { className: 'description clamped' }, text);
+  // Descriptions often hold empty lines between paragraphs; one line break is enough.
+  const p = h('p', { className: 'description clamped' }, text.replace(/[ \t]*\n\s*\n\s*/g, '\n').trim());
   const more = h('button', { type: 'button', className: 'more-text', hidden: true, 'aria-expanded': 'false', onclick: () => {
     const open = p.classList.toggle('clamped') === false;
     more.textContent = open ? 'Less ▴' : 'More ▾';
@@ -1145,7 +1158,9 @@ $('stats').onclick = statsDialog;
 $('settings').onclick = settings;
 $('filters').onclick = filtersSheet;
 $('file').onchange = e => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = ''; };
-$('query').oninput = e => { filter.query = e.target.value; shown = 60; render(); };
+// The list filters a moment after typing pauses, not on every letter.
+let queryTimer = 0;
+$('query').oninput = e => { filter.query = e.target.value; shown = 60; clearTimeout(queryTimer); queryTimer = setTimeout(render, 120); };
 $('reverse').onclick = () => { filter.reverse = !filter.reverse; shown = 60; render(); };
 $('sort').onchange = e => { filter.sort = e.target.value; shown = 60; render(); };
 $('view').onclick = () => slide(() => { state.view = state.view === 'grid' ? 'rows' : 'grid'; persist(); render(); });
