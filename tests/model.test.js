@@ -176,3 +176,13 @@ test('what goes to AniList', () => {
   assert.deepEqual(input.startedAt, { year: 2026, month: 12, day: 1 });
   assert.equal('customLists' in aniListInput(e, null), false, 'unknown lists are not sent, so none are cleared');
 });
+
+test('starting or finishing fills in dates only when it is clear', () => {
+  const paused = newEntry({ kind: 'tv', total: 8, status: 'PAUSED', progress: 0 });
+  assert.equal(applyRules(paused, { ...paused, status: 'CURRENT' }, '2026-12-27').startedAt, '2026-12-27');
+  const halfway = { ...paused, progress: 4 };
+  assert.equal(applyRules(halfway, { ...halfway, status: 'CURRENT' }, '2026-12-27').startedAt, '', 'started some time before');
+  const planned = newEntry({ kind: 'anime', total: 12 });
+  const done = applyRules(planned, { ...planned, status: 'COMPLETED' }, '2026-12-27');
+  assert.deepEqual([done.progress, done.startedAt, done.completedAt], [12, '2026-12-27', '2026-12-27']);
+});

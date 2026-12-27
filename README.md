@@ -6,6 +6,14 @@ One list for anime, manga, TV shows and movies, with AniList-style statuses, sco
 2. **Settings**: for movie and TV search, paste a free [TMDB](https://www.themoviedb.org/settings/api) API key.
 3. **Add title**: search movies, TV (whole series or single seasons), anime or manga.
 
+**On a phone:**
+- Swipe a title **right** to do its action: +1 episode or chapter, Start, Watched (a movie), Rewatch (finished) or Resume (paused or dropped). Undo is in the message that follows.
+- Swipe a title **left**, or press and hold it, for the quick menu: every status, Edit details and Remove.
+- Swipe **anywhere else** on the main screen, left or right, to move between your lists (All, Up next, Current and so on).
+- Swipes starting at the very edge of the screen are left to Android's back gesture.
+
+The editor fills in what follows as you go: choosing Completed sets the count to the end and today's finish date, a first episode or Watching starts it today, and reaching the last episode marks it Completed. Each field it fills glows for a moment. Adding a title from search opens it first, so you can set its status, score and progress before **Add to my list**.
+
 After the first import, Orrery syncs with AniList by itself when you open or return to it, at most every five minutes (turn this off in Settings). The **Sync** button, or **Settings → Sync now**, syncs straight away. Without a sign-in, syncing sees only your public list.
 
 **Sign in with AniList** (optional) brings in private entries and sends changes you make here to anime and manga back to AniList: status, score, progress, dates, notes, custom lists, favourites and removals (a removal waits ten seconds, so Undo can stop it). Turn the sending off in Settings. To set it up once:

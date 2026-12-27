@@ -69,10 +69,14 @@ function h(tag, props = {}, ...children) {
 const toastBox = $('toast');
 function toast(text, actions = []) {
   // An open dialog covers the rest of the page, so the message has to go inside it.
-  ($('dialog').open ? $('dialog') : document.body).append(toastBox);
+  ($('dialog').open && !$('dialog').classList.contains('closing') ? $('dialog') : document.body).append(toastBox);
   toastBox.replaceChildren(h('span', {}, text), ...actions.map(([label, run]) =>
     h('button', { type: 'button', onclick: () => { toastBox.hidden = true; run(); } }, label)));
   toastBox.hidden = !text;
+  // Restart the slide-in, so each new message is noticed.
+  toastBox.classList.remove('in');
+  void toastBox.offsetWidth;
+  toastBox.classList.add('in');
   clearTimeout(toast.timer);
   if (text) toast.timer = setTimeout(() => toastBox.hidden = true, actions.length ? 8000 : 5000);
 }
@@ -106,11 +110,28 @@ function put(entry) {
 // A change made straight from a card, which can be taken back.
 function quick(key, patch) {
   const before = state.entries[key];
+  bumped = key;
   change(key, patch);
   const e = state.entries[key];
   const done = e.status === 'COMPLETED' && before.status !== 'COMPLETED';
   toast(done ? `Finished ${e.title}` : e.progress !== before.progress ? `${e.title}: ${e.progress}` : `${statusLabel(e.status, e.kind)}: ${e.title}`,
     [...done ? [['Rate it', () => editor(key)]] : [], ['Undo', () => put(before)]]);
+}
+
+// Every status in two taps: from a long press or a swipe to the left on a card.
+function quickMenu(key) {
+  const e = state.entries[key];
+  if (!e) return;
+  const act = swipeAction(e);
+  const pick = patch => { closeDialog(); quick(key, patch); };
+  sheet(e.title,
+    act && h('button', { className: 'primary wide-button', onclick: () => pick(act[2]) }, act[0]),
+    h('div', { className: 'chips status-chips' }, STATUSES.map(st => h('button', {
+      'aria-pressed': String(e.status === st), onclick: () => e.status !== st && pick({ status: st })
+    }, statusLabel(st, e.kind)))),
+    h('div', { className: 'row sheet-actions' },
+      h('button', { onclick: () => editor(key) }, 'Edit details'),
+      h('button', { className: 'danger', onclick: () => { closeDialog(); remove(key); } }, 'Remove')));
 }
 
 function remove(key) {
@@ -236,14 +257,27 @@ function nextText(e) {
   return `${which} · ${day(at, e.next.at)}`;
 }
 
-function card(e) {
+// The card's own button: +1 while watching, Start when planned, Watched for a movie.
+function cardAction(e) {
   const going = ['CURRENT', 'REPEATING'].includes(e.status);
   // A movie is one sitting, so it is marked watched rather than counted up.
-  const action = e.kind === 'movie' ? (e.status !== 'COMPLETED' && e.status !== 'DROPPED' ? ['Watched', `Mark ${e.title} watched`, { status: 'COMPLETED' }] : null)
+  return e.kind === 'movie' ? (e.status !== 'COMPLETED' && e.status !== 'DROPPED' ? ['Watched', `Mark ${e.title} watched`, { status: 'COMPLETED' }] : null)
     : going && (!e.total || e.progress < e.total) ? ['+1', `Add one to ${e.title}`, { progress: e.progress + 1 }]
     : e.status === 'PLANNING' ? ['Start', `Start ${e.title}`, { status: 'CURRENT' }] : null;
+}
+// Swiping right does the card's action, or picks a finished or paused title back up.
+const swipeAction = e => cardAction(e)
+  || (e.status === 'COMPLETED' ? ['Rewatch', `Start ${e.title} again`, { status: 'REPEATING' }]
+  : ['PAUSED', 'DROPPED'].includes(e.status) ? ['Resume', `Resume ${e.title}`, { status: 'CURRENT' }] : null);
+
+let bumped = '';
+function card(e) {
+  const action = cardAction(e);
   const score = scoreText(e);
-  return h('article', { className: `card ${e.status.toLowerCase()}`, 'data-key': e.key },
+  const bump = bumped === e.key;
+  if (bump) bumped = '';
+  return h('article', { className: `card ${e.status.toLowerCase()}${bump ? ' bump' : ''}`, 'data-key': e.key,
+    oncontextmenu: ev => { ev.preventDefault(); quickMenu(e.key); } },
     h('button', { className: 'open', onclick: () => editor(e.key), 'aria-label': `Edit ${e.title}` }, cover(e),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
@@ -261,14 +295,24 @@ function card(e) {
 const options = (values, current) => values.map(([value, label]) => h('option', { value, selected: String(value) === String(current) }, label));
 const distinct = field => [...new Set(Object.values(state.entries).map(e => e[field]).filter(Boolean))].sort();
 
+// Switching lists, kinds or views slides the titles across instead of jumping. `way` is the direction
+// of a swipe: -1 brings the next list in from the right, 1 the previous one from the left.
+let slideWay = 0, centerList = false;
+function slide(update, way = slideWay) {
+  slideWay = 0;
+  if (!document.startViewTransition || reduced()) return update();
+  document.documentElement.dataset.slide = way < 0 ? 'left' : way > 0 ? 'right' : 'fade';
+  document.startViewTransition(update).finished.finally(() => delete document.documentElement.dataset.slide);
+}
+
 function render() {
   const all = Object.values(state.entries);
   const inKind = all.filter(e => !filter.kind || e.kind === filter.kind);
   $('kinds').replaceChildren(...[['', 'All'], ...Object.entries(PLURAL)].map(([k, label]) =>
-    h('button', { 'aria-pressed': String(filter.kind === k), onclick: () => { filter.kind = k; shown = 60; render(); } }, label)));
+    h('button', { 'aria-pressed': String(filter.kind === k), onclick: () => slide(() => { filter.kind = k; shown = 60; render(); }) }, label)));
 
   const listButton = (label, count, on, patch) => h('button', {
-    'aria-pressed': String(on), onclick: () => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); }
+    'aria-pressed': String(on), onclick: () => slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false }, patch); shown = 60; render(); })
   }, h('span', {}, label), h('small', {}, count));
   // A list that was deleted since the last visit is not left selected with nothing in it.
   if (filter.list && !state.customLists.includes(filter.list)) filter.list = '';
@@ -281,6 +325,10 @@ function render() {
     ...counted('Favourites', inKind.filter(e => e.favourite), filter.favourite, { favourite: true }),
     ...state.customLists.map(name => listButton(name, inKind.filter(e => e.customLists.includes(name)).length, filter.list === name, { list: name })));
   $('editLists').hidden = !filter.list;
+  // After a swipe, the list row scrolls sideways so the list now shown is in view.
+  const on = centerList && $('lists').querySelector('[aria-pressed=true]');
+  centerList = false;
+  if (on) $('lists').scrollTo({ left: on.offsetLeft - ($('lists').clientWidth - on.offsetWidth) / 2, behavior: reduced() ? 'auto' : 'smooth' });
 
   const genres = [...new Set(all.flatMap(e => e.genres))].sort();
   $('genres').replaceChildren(...genres.map(g => h('button', {
@@ -328,10 +376,29 @@ function showMore() {
   $('more').hidden = visible.length <= shown;
 }
 
+// Windows slide in and out. A window opened while another is closing takes its place at once.
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+let closeTimer;
+function closeDialog() {
+  const d = $('dialog');
+  if (!d.open || d.classList.contains('closing')) return;
+  if (reduced()) return d.close();
+  d.classList.add('closing');
+  closeTimer = setTimeout(() => { d.classList.remove('closing'); d.close(); }, 170);
+}
+
+// A small window that rises from the bottom of the phone, for a few quick choices.
+function sheet(title, ...body) {
+  dialog(title, ...body);
+  $('dialog').classList.add('sheet');
+}
+
 function dialog(title, ...body) {
   const d = $('dialog');
+  clearTimeout(closeTimer);
+  d.classList.remove('closing', 'sheet');
   searchRun++; // whatever replaces the search window must not be overwritten by a late answer
-  d.replaceChildren(h('div', { className: 'head' }, h('h2', {}, title), h('button', { onclick: () => d.close(), 'aria-label': 'Close' }, '✕')), ...body.flat().filter(Boolean));
+  d.replaceChildren(h('div', { className: 'head' }, h('h2', {}, title), h('button', { onclick: closeDialog, 'aria-label': 'Close' }, '✕')), ...body.flat().filter(Boolean));
   if (!d.open) d.showModal();
   d.scrollTop = 0;
 }
@@ -342,8 +409,8 @@ const number = (name, value, max, step = 1) => h('input', { name, type: 'number'
 // The field comes first so that tapping its label focuses it rather than pressing −; CSS puts − back on the left.
 const stepper = input => h('div', { className: 'stepper' },
   input,
-  h('button', { type: 'button', className: 'less', 'aria-label': 'One less', onclick: () => { input.stepDown(); input.dispatchEvent(new Event('input')); } }, '−'),
-  h('button', { type: 'button', 'aria-label': 'One more', onclick: () => { input.stepUp(); input.dispatchEvent(new Event('input')); } }, '+'));
+  h('button', { type: 'button', className: 'less', 'aria-label': 'One less', onclick: () => { input.stepDown(); input.dispatchEvent(new Event('input', { bubbles: true })); } }, '−'),
+  h('button', { type: 'button', 'aria-label': 'One more', onclick: () => { input.stepUp(); input.dispatchEvent(new Event('input', { bubbles: true })); } }, '+'));
 const check = (name, label, on) => h('label', { className: 'check' }, h('input', { name, type: 'checkbox', checked: on }), label);
 // The phone's date picker cannot hold AniList's partial dates (a year, or a year and month), so those stay as text.
 const dateInput = (name, value) => h('input', /^(\d{4}-\d{2}-\d{2})?$/.test(value)
@@ -361,8 +428,42 @@ function scoreInput(name, score) {
 const formatText = e => !e.format || e.format.toLowerCase() === e.kind ? '' : e.format === 'SERIES' ? 'Whole series'
   : e.format === 'SEASON' ? 'Season' : e.format.replace(/_/g, ' ');
 
-function editor(key, back) {
-  const e = state.entries[key];
+// Fills in what follows from a change while the form is open, the way saving would: Completed brings
+// the count to the end and today's finish date, a first episode starts it today, reaching the last episode
+// completes it. Each field filled in this way glows for a moment, so the change is seen.
+function autoFill(form, e) {
+  const get = name => form.elements[name];
+  const read = () => ({ kind: e.kind, total: e.total, status: get('status').value, progress: Number(get('progress').value) || 0,
+    repeat: Number(get('repeat').value) || 0, startedAt: get('startedAt').value, completedAt: get('completedAt').value });
+  let prev = read();
+  const sync = () => {
+    form.querySelectorAll('[data-status]').forEach(b => {
+      const on = b.dataset.status === get('status').value;
+      b.setAttribute('aria-pressed', String(on));
+      b.setAttribute('aria-checked', String(on));
+    });
+  };
+  form.addEventListener('input', event => {
+    if (!['status', 'progress', 'repeat'].includes(event.target.name)) { prev = read(); return; }
+    const now = read(), next = applyRules(prev, now);
+    for (const name of ['status', 'progress', 'repeat', 'startedAt', 'completedAt']) {
+      if (String(next[name]) === String(now[name])) continue;
+      const el = get(name);
+      el.value = next[name];
+      if (name === 'progress') el.dispatchEvent(new Event('input'));
+      const shown = name === 'status' ? form.querySelector('.status-chips') : el.closest('label') || el;
+      shown.classList.remove('filled');
+      void shown.offsetWidth;
+      shown.classList.add('filled');
+    }
+    prev = read();
+    sync();
+  });
+}
+
+// Edits a title, or one about to be added (a draft) that is saved only with "Add to my list".
+function editor(key, back, draft) {
+  const e = draft || state.entries[key];
   const score = convertScore(e.score, e.scoreFormat, state.scoreFormat);
   const advanced = [...new Set([...state.advancedScoring, ...Object.keys(e.advancedScores).filter(n => e.advancedScores[n])])];
   const progressInput = number('progress', e.progress, e.total);
@@ -371,11 +472,21 @@ function editor(key, back) {
     const at = () => seasonEpisode(e.seasons, Number(progressInput.value) || 0) || { season: e.seasons[0].number, episode: 0 };
     const season = h('select', { 'aria-label': 'Season' }, options(e.seasons.map(x => [x.number, `Season ${x.number}`]), at().season));
     const episode = h('input', { type: 'number', inputMode: 'numeric', min: 0, value: at().episode, 'aria-label': 'Episode in that season' });
-    const fromParts = () => { progressInput.value = Math.min(e.total || Infinity, absoluteEpisode(e.seasons, Number(season.value), Number(episode.value) || 0)); };
+    const fromParts = () => {
+      progressInput.value = Math.min(e.total || Infinity, absoluteEpisode(e.seasons, Number(season.value), Number(episode.value) || 0));
+      progressInput.dispatchEvent(new Event('input', { bubbles: true }));
+    };
     season.onchange = episode.oninput = fromParts;
     progressInput.addEventListener('input', () => { const p = at(); season.value = p.season; episode.value = p.episode; });
     return field('Last episode seen', h('div', { className: 'se' }, season, episode), true);
   })() : null;
+  // Status as a row of buttons, quicker to hit with a thumb than a menu.
+  const statusInput = h('input', { type: 'hidden', name: 'status', value: e.status });
+  const statusField = h('div', { className: 'wide' }, h('span', { className: 'label' }, 'Status'), statusInput,
+    h('div', { className: 'chips status-chips', role: 'radiogroup', 'aria-label': 'Status' }, STATUSES.map(st => h('button', {
+      type: 'button', role: 'radio', 'aria-checked': String(e.status === st), 'aria-pressed': String(e.status === st), 'data-status': st,
+      onclick: () => { statusInput.value = st; statusInput.dispatchEvent(new Event('input', { bubbles: true })); }
+    }, statusLabel(st, e.kind)))));
   const form = h('form', { className: 'fields', onsubmit: event => {
     event.preventDefault();
     const data = new FormData(form);
@@ -392,10 +503,11 @@ function editor(key, back) {
     if (advanced.length) patch.advancedScores = { ...e.advancedScores, ...Object.fromEntries(advanced.map((n, i) => [n, num(`adv${i}`)])) };
     const genres = data.get('genres').split(',').map(g => g.trim()).filter(Boolean);
     if (genres.join() !== e.genres.join()) Object.assign(patch, { genres, genresEdited: true });
-    change(key, patch);
-    if (back) back(); else $('dialog').close();
+    if (draft) add(draft, patch); else change(key, patch);
+    if (back) back(); else closeDialog();
+    if (draft) toast(`Added ${e.title}`, [['Undo', () => remove(e.key)]]);
   } },
-    field('Status', h('select', { name: 'status' }, options(STATUSES.map(s => [s, statusLabel(s, e.kind)]), e.status))),
+    statusField,
     field(`Score (${FORMATS[state.scoreFormat].label})`, scoreInput('score', score)),
     e.kind === 'movie'
       ? field('Watched', h('select', { name: 'progress' }, options([[0, 'Not yet'], [1, 'Yes']], e.progress ? 1 : 0)))
@@ -414,12 +526,13 @@ function editor(key, back) {
       state.customLists.map(n => h('label', { className: 'check' },
         h('input', { name: 'list', type: 'checkbox', value: n, checked: e.customLists.includes(n) }), n))),
     h('div', { className: 'wide row save-bar' },
-      h('button', { type: 'submit', className: 'primary' }, 'Save'),
-      h('button', { type: 'button', className: 'danger', onclick: () => {
-        if (back) back(); else $('dialog').close();
+      h('button', { type: 'submit', className: 'primary' }, draft ? 'Add to my list' : 'Save'),
+      !draft && h('button', { type: 'button', className: 'danger', onclick: () => {
+        if (back) back(); else closeDialog();
         remove(key);
       } }, 'Remove')));
-  dialog(e.title,
+  autoFill(form, e);
+  dialog(draft ? `Add ${e.title}` : e.title,
     back && h('button', { className: 'back', onclick: back }, '‹ Back to results'),
     h('div', { className: 'about' }, cover(e), h('div', {},
       h('p', { className: 'muted' }, [KINDS[e.kind], formatText(e), e.year, e.studios.join(', '), e.average && `Average ${e.average}%`].filter(Boolean).join(' · ')),
@@ -484,9 +597,10 @@ const result = (image, title, sub, action) => h('div', { className: 'result' },
   h('div', {}, h('h4', {}, title), h('p', { className: 'muted' }, sub)), action);
 
 function addButton(media) {
-  const open = key => editor(key, () => addDialog());
-  if (state.entries[media.key]) return h('button', { onclick: () => open(media.key) }, 'Edit');
-  return h('button', { className: 'primary', onclick: () => open(add(media).key) }, 'Add');
+  const back = () => addDialog();
+  if (state.entries[media.key]) return h('button', { onclick: () => editor(media.key, back) }, 'Edit');
+  // Nothing is added until the details are confirmed, so status, score and progress can be set first.
+  return h('button', { className: 'primary', onclick: () => editor(media.key, back, newEntry({ ...media, scoreFormat: state.scoreFormat })) }, 'Add');
 }
 
 function aniResult(m) {
@@ -533,7 +647,7 @@ function settings() {
     if (signedIn()) state.pushChanges = data.has('pushChanges');
     persist();
     render();
-    $('dialog').close();
+    closeDialog();
     refreshTmdb();
   } },
     field('Score format', h('select', { name: 'scoreFormat' }, options(Object.entries(FORMATS).map(([k, f]) => [k, f.label]), state.scoreFormat)), true),
@@ -559,7 +673,7 @@ function settings() {
     synced,
     h('div', { className: 'row wrap' },
       (state.username || signedIn()) && h('button', { onclick: async () => { await sync({ manual: true }); synced.textContent = syncLine(); } }, 'Sync now'),
-      signedIn() && h('button', { onclick: () => { signOut('Signed out of AniList. Orrery now follows your public list.'); $('dialog').close(); } }, 'Sign out'),
+      signedIn() && h('button', { onclick: () => { signOut('Signed out of AniList. Orrery now follows your public list.'); closeDialog(); } }, 'Sign out'),
       h('button', { onclick: importDialog }, state.username ? 'Import again or with a token' : 'Import from AniList')),
     !signedIn() && h('details', {},
       h('summary', {}, 'Sign in with AniList, for private entries and sending changes back'),
@@ -587,7 +701,7 @@ function settings() {
         filter.list = '';
         persist();
         render();
-        $('dialog').close();
+        closeDialog();
       } }, 'Erase everything')),
     h('p', { className: 'muted' }, 'Backups hold only the TMDB number of each movie and show, plus what you entered. Restoring fetches the titles and posters again, which needs your TMDB key.'));
 }
@@ -610,7 +724,7 @@ async function restore(file) {
     state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {} };
     persist();
     render();
-    $('dialog').close();
+    closeDialog();
     refreshTmdb();
   } catch {
     toast('That file is not an Orrery backup.');
@@ -767,18 +881,93 @@ $('file').onchange = e => { if (e.target.files[0]) restore(e.target.files[0]); e
 $('query').oninput = e => { filter.query = e.target.value; shown = 60; render(); };
 $('reverse').onclick = () => { filter.reverse = !filter.reverse; shown = 60; render(); };
 for (const id of ['sort', 'year', 'country']) $(id).onchange = e => { filter[id] = e.target.value; shown = 60; render(); };
-$('view').onclick = () => { state.view = state.view === 'grid' ? 'rows' : 'grid'; persist(); render(); };
+$('view').onclick = () => slide(() => { state.view = state.view === 'grid' ? 'rows' : 'grid'; persist(); render(); });
 $('more').onclick = showMore;
 // Load the next titles before the end of the list is reached.
 new IntersectionObserver(([entry]) => entry.isIntersecting && showMore(), { rootMargin: '600px' }).observe($('more'));
 
+// ---- Swipes, for fingers only ----
+// On a card: right does its action (+1, Start, Watched, Rewatch, Resume), left opens the quick menu.
+// Anywhere else on the main screen: left and right move to the next or previous list.
+// Touches that start at the very edge of the screen are left alone for Android's back gesture,
+// and an up-and-down move is left to scrolling.
+const EDGE = 28, DECIDE = 10, FAR = 84;
+let swipe = null, swallowClick = 0;
+function hint(card, dx) {
+  let tag = card.querySelector('.swipe-hint');
+  if (!tag) card.append(tag = h('div', { className: 'swipe-hint', 'aria-hidden': 'true' }));
+  const e = state.entries[card.dataset.key];
+  const act = e && swipeAction(e);
+  tag.textContent = dx > 0 ? act?.[0] || '' : 'More';
+  tag.className = `swipe-hint ${dx > 0 ? 'right' : 'left'}${Math.abs(dx) >= FAR ? ' ready' : ''}`;
+  tag.style.opacity = Math.min(1, Math.abs(dx) / FAR);
+}
+document.addEventListener('pointerdown', e => {
+  swipe = null;
+  if (e.pointerType === 'mouse' || !e.isPrimary || $('dialog').open) return;
+  if (e.clientX < EDGE || e.clientX > innerWidth - EDGE) return;
+  const card = e.target.closest('#results .card');
+  if (!card && (!e.target.closest('main, header') || e.target.closest('#lists, input, select, textarea, details, #toast'))) return;
+  swipe = { card, x: e.clientX, y: e.clientY, id: e.pointerId, axis: '', dx: 0 };
+}, { passive: true });
+document.addEventListener('pointermove', e => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (!swipe.axis) {
+    if (Math.hypot(dx, dy) < DECIDE) return;
+    swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
+    if (swipe.axis === 'y') return (swipe = null);
+  }
+  swipe.dx = dx;
+  if (swipe.card) {
+    // The card follows the finger, slowing past the point where letting go acts.
+    const pull = Math.abs(dx) <= FAR ? dx : Math.sign(dx) * (FAR + (Math.abs(dx) - FAR) * 0.35);
+    swipe.card.classList.add('dragging');
+    swipe.card.style.transform = `translateX(${pull}px)`;
+    hint(swipe.card, dx);
+  }
+}, { passive: true });
+const endSwipe = cancelled => e => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const { card, dx, axis } = swipe;
+  swipe = null;
+  if (axis !== 'x') return;
+  swallowClick = Date.now();
+  const done = !cancelled && Math.abs(dx) >= FAR;
+  if (card) {
+    card.classList.remove('dragging');
+    card.style.transform = '';
+    card.querySelector('.swipe-hint')?.remove();
+    if (!done) return;
+    navigator.vibrate?.(12);
+    const key = card.dataset.key, entry = state.entries[key];
+    if (dx < 0) return quickMenu(key);
+    const act = entry && swipeAction(entry);
+    if (act) quick(key, act[2]);
+  } else if (done) {
+    const buttons = [...$('lists').querySelectorAll('button')];
+    const at = buttons.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+    const next = buttons[at + (dx < 0 ? 1 : -1)];
+    if (!next) return;
+    navigator.vibrate?.(8);
+    slideWay = dx < 0 ? -1 : 1;
+    centerList = true;
+    next.onclick();
+  }
+};
+document.addEventListener('pointerup', endSwipe(false));
+document.addEventListener('pointercancel', endSwipe(true));
+// The tap that ends a swipe must not also open the card.
+document.addEventListener('click', e => { if (Date.now() - swallowClick < 350) { e.preventDefault(); e.stopPropagation(); } }, true);
+
 // A press and release outside the dialog closes it.
 const outside = e => { const r = $('dialog').getBoundingClientRect(); return e.target === $('dialog') && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
 let pressedOutside = false;
+$('dialog').addEventListener('cancel', e => { if (e.cancelable) { e.preventDefault(); closeDialog(); } });
 // The braces matter: a handler that returns false cancels the press, and on a touch screen that stops a tapped field
 // from taking focus or opening the keyboard.
 $('dialog').onpointerdown = e => { pressedOutside = outside(e); };
-$('dialog').onclick = e => { if (pressedOutside && outside(e)) $('dialog').close(); };
+$('dialog').onclick = e => { if (pressedOutside && outside(e)) closeDialog(); };
 
 document.onkeydown = e => {
   if ($('dialog').open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;

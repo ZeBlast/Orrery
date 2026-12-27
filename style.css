@@ -114,6 +114,43 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 .rows .foot { grid-area:foot; min-height:0; justify-content:flex-end; gap:12px; }
 .rows .step { margin-left:0; }
 
+/* Swipes: the page still scrolls up and down; side-to-side moves are left to Orrery. */
+header, main { touch-action:pan-y pinch-zoom; }
+#lists { position:relative; touch-action:auto; }
+.card { position:relative; transition:border-color .2s, box-shadow .2s, translate .2s, transform .22s cubic-bezier(.2,.8,.2,1); }
+.card.dragging { transition:none; z-index:2; }
+.swipe-hint { position:absolute; inset:0; display:flex; align-items:center; padding:0 18px; pointer-events:none; font:italic 600 26px/1 Cormorant, Georgia, serif; color:var(--on-accent); }
+.swipe-hint.right { justify-content:flex-start; background:linear-gradient(90deg, color-mix(in srgb, var(--current) 85%, transparent), transparent 70%); }
+.swipe-hint.left { justify-content:flex-end; background:linear-gradient(270deg, color-mix(in srgb, var(--accent) 85%, transparent), transparent 70%); }
+.swipe-hint.ready { font-size:30px; }
+/* A +1 or status change from the card gives the count and bar a small pulse. */
+.card.bump .foot span, .card.bump .status { animation:pop .45s cubic-bezier(.2,.8,.2,1); }
+.card.bump .orbit i { animation:glow .6s ease-out; }
+@keyframes pop { 40% { scale:1.18; color:var(--tone); } }
+@keyframes glow { 40% { box-shadow:0 0 16px 4px var(--tone); scale:1.5; } }
+/* A field the editor filled in by itself glows for a moment. */
+.filled { animation:filled 1.1s ease-out; border-radius:10px; }
+@keyframes filled { 0%, 30% { box-shadow:0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 50%, transparent); } }
+.label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+.status-chips { margin-top:0; }
+.status-chips button { padding:6px 14px; font-size:13.5px; transition:background-color .15s, color .15s, border-color .15s; }
+.wide-button { width:100%; }
+.sheet-actions { justify-content:space-between; }
+#toast.in { animation:toast .28s cubic-bezier(.2,.8,.2,1); }
+@keyframes toast { from { opacity:0; translate:0 16px; } }
+
+/* Lists, kinds and views slide or fade across when they change. */
+#results { view-transition-name:results; }
+::view-transition-old(results), ::view-transition-new(results) { animation-duration:.26s; animation-timing-function:cubic-bezier(.2,.8,.2,1); }
+:root[data-slide=left]::view-transition-old(results) { animation-name:out-left; }
+:root[data-slide=left]::view-transition-new(results) { animation-name:in-right; }
+:root[data-slide=right]::view-transition-old(results) { animation-name:out-right; }
+:root[data-slide=right]::view-transition-new(results) { animation-name:in-left; }
+@keyframes out-left { to { opacity:0; translate:-40px 0; } }
+@keyframes in-right { from { opacity:0; translate:40px 0; } }
+@keyframes out-right { to { opacity:0; translate:40px 0; } }
+@keyframes in-left { from { opacity:0; translate:-40px 0; } }
+
 #empty, #none { text-align:center; padding:50px 16px; display:flex; flex-direction:column; gap:12px; align-items:center; }
 #empty h2 { font-size:32px; }
 #none { color:var(--muted); }
@@ -121,8 +158,13 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 footer { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; justify-content:center; padding:20px 16px max(20px,env(safe-area-inset-bottom)); font-size:12px; color:var(--muted); text-align:center; }
 
 dialog { margin:auto; width:min(640px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:18px; padding:20px; box-shadow:0 0 60px color-mix(in srgb, var(--accent) 18%, transparent); overscroll-behavior:contain; }
-dialog[open] { animation:rise .18s ease-out; }
-@keyframes rise { from { opacity:0; translate:0 10px; } }
+dialog[open] { animation:rise .22s cubic-bezier(.2,.8,.2,1); }
+dialog.closing { animation:sink .17s ease-in forwards; }
+dialog[open]::backdrop { animation:dim .22s ease-out; }
+dialog.closing::backdrop { animation:dim .17s ease-in reverse forwards; }
+@keyframes rise { from { opacity:0; translate:0 14px; scale:.98; } }
+@keyframes sink { to { opacity:0; translate:0 14px; scale:.98; } }
+@keyframes dim { from { opacity:0; } }
 dialog::backdrop { background:#04061099; backdrop-filter:blur(3px); }
 html:has(dialog[open]) { overflow:hidden; }
 dialog > * + * { margin-top:12px; }
@@ -190,6 +232,11 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
   .save-bar { position:sticky; bottom:0; background:var(--panel); padding:10px 0 max(10px,env(safe-area-inset-bottom)); justify-content:space-between; }
   .save-bar .primary { flex:1; order:2; }
   dialog > form.fields:last-child { margin-bottom:0; }
+  @keyframes rise { from { translate:0 40px; opacity:0; } }
+  @keyframes sink { to { translate:0 40px; opacity:0; } }
+  /* The quick menu is a sheet from the bottom, not a full screen. */
+  dialog.sheet { height:fit-content; max-height:80dvh; margin:auto 0 0; border-radius:20px 20px 0 0; border-top:1px solid var(--line); padding-bottom:max(16px,env(safe-area-inset-bottom)); }
+  dialog.sheet > .head { position:static; }
 }
 
 @media (max-width:700px) {
@@ -226,4 +273,4 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
   header > .row, nav { flex-wrap:nowrap; }
   header button { padding-left:8px; padding-right:8px; }
 }
-@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important; } }
+@media (prefers-reduced-motion:reduce) { *, *::backdrop, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation:none !important; transition:none !important; } }

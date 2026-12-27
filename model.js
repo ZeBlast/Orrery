@@ -56,7 +56,8 @@ export function applyRules(before, after, date = today()) {
     else if (e.progress > 0 && e.status === 'PLANNING') e.status = 'CURRENT';
   }
   if (e.status !== before.status) {
-    if ((e.status === 'CURRENT' || e.status === 'COMPLETED') && !e.startedAt && before.status === 'PLANNING') e.startedAt = date;
+    // A start date is filled only when it is clear it started now: from Planning, or with nothing seen yet.
+    if ((e.status === 'CURRENT' || e.status === 'COMPLETED') && !e.startedAt && (before.status === 'PLANNING' || !before.progress)) e.startedAt = date;
     if (e.status === 'COMPLETED') {
       if (!e.completedAt) e.completedAt = date;
       if (e.total) e.progress = e.total;
