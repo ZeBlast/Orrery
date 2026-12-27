@@ -151,9 +151,8 @@ header, main { touch-action:pan-y pinch-zoom; }
 /* A field the editor filled in by itself glows for a moment. */
 .filled { animation:filled 1.1s ease-out; border-radius:10px; }
 @keyframes filled { 0%, 30% { box-shadow:0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 50%, transparent); } }
-.date-field { display:flex; gap:6px; align-items:center; }
-.date-field input { flex:1; min-width:0; }
-.clear-date { flex:none; width:40px; padding:0; font-size:20px; line-height:1; color:var(--text) !important; }
+.date-field { position:relative; } .date-field input { width:100%; padding-right:38px; }
+.clear-date { position:absolute; right:3px; top:50%; translate:0 -50%; width:34px; height:34px; min-height:0 !important; min-width:0 !important; border:0; background:none; padding:0; font-size:20px; line-height:1; color:var(--text) !important; }
 .label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
 .status-chips { margin-top:0; }
 .status-chips button { padding:6px 14px; font-size:13.5px; transition:background-color .15s, color .15s, border-color .15s; }
@@ -192,20 +191,66 @@ dialog::backdrop { background:#04061099; backdrop-filter:blur(3px); }
 html:has(dialog[open]) { overflow:hidden; }
 dialog > * + * { margin-top:12px; }
 .head { display:flex; justify-content:space-between; gap:12px; align-items:start; }
-.head h2 { min-width:0; overflow-wrap:anywhere; font-size:28px; line-height:1.1; }
+.head h2 { flex:1; min-width:0; overflow-wrap:anywhere; font-size:28px; line-height:1.1; }
 dialog > h3, .found > h3 { font-size:21px; }
 .found > h3 { margin-top:14px; color:var(--accent); }
 .fields { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-.fields label:not(.check) { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); min-width:0; }
+dialog:has(.status-field) .fields { gap:8px 10px; }
+.card { cursor:pointer; }
+.fields > label:not(.check) { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); min-width:0; }
 .fields label > :not(span) { color:var(--text); font-size:14px; }
 .fields details input { width:100%; margin-top:8px; }
 .wide { grid-column:1/-1; }
 .checks { display:flex; flex-wrap:wrap; gap:8px 16px; }
 .check { display:flex; gap:8px; align-items:center; }
 code { overflow-wrap:anywhere; }
-.about { display:flex; gap:14px; }
-.about > img, .about > .nocover { width:110px; aspect-ratio:2/3; object-fit:cover; flex:none; align-self:start; border-radius:10px; }
-.description { white-space:pre-line; max-height:120px; overflow-y:auto; margin:6px 0; }
+/* The editor: what the title is beside its poster, then everything to set, sized to fit a phone without scrolling. */
+.about { display:flex; gap:12px; }
+.about > img, .about > .nocover { width:84px; aspect-ratio:2/3; object-fit:cover; flex:none; align-self:start; border-radius:10px; }
+.facts { min-width:0; flex:1; display:flex; flex-direction:column; gap:4px; }
+.facts .alt { font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.facts dl { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); grid-auto-flow:row dense; gap:4px 10px; }
+.facts dl div { min-width:0; display:flex; flex-direction:column; }
+.facts dl .span { grid-column:span 2; }
+.facts dt { font-size:10px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); line-height:1.3; }
+.facts dd { font-size:13px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.facts a { font-size:13px; }
+.about .facts a { display:inline; line-height:inherit; min-width:0; }
+.blurb { position:relative; }
+.description { white-space:pre-line; font-size:13.5px; line-height:1.45; color:color-mix(in srgb, var(--text) 85%, var(--muted)); }
+.description.clamped { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; }
+.more-text { padding:0 2px; min-height:0 !important; min-width:0 !important; background:none; border:0; color:var(--accent); font-size:13px; font-weight:600; line-height:28px; }
+
+/* Status slider: six stops on a line, a glowing dot in the status's own colour that slides or is dragged between them. */
+.status-slider { --pos:0; --tone:var(--accent); position:relative; touch-action:none; user-select:none; -webkit-user-select:none; cursor:pointer; outline:none; border-radius:12px; padding:0 2px; }
+.status-slider:focus-visible { box-shadow:0 0 0 2px var(--accent); }
+.status-slider .track { position:relative; height:30px; }
+.status-slider .track::before { content:''; position:absolute; left:calc(100% / 12); right:calc(100% / 12); top:50%; height:4px; translate:0 -50%; border-radius:4px; background:var(--line); }
+.status-slider .track::after { content:''; position:absolute; left:calc(100% / 12); top:50%; height:4px; translate:0 -50%; border-radius:4px; width:calc(var(--pos) * 100% * 5 / 6); background:color-mix(in srgb, var(--tone) 55%, transparent); transition:width .26s cubic-bezier(.2,.8,.2,1), background-color .2s; }
+.status-slider em { position:absolute; top:50%; left:calc((var(--i) + .5) * 100% / 6); width:8px; height:8px; translate:-50% -50%; border-radius:50%; background:var(--line); z-index:1; }
+.status-slider .thumb { position:absolute; top:50%; left:calc((var(--pos) * 5 + .5) * 100% / 6); width:24px; height:24px; translate:-50% -50%; border-radius:50%; z-index:2;
+  background:var(--tone); box-shadow:0 0 0 4px color-mix(in srgb, var(--tone) 22%, transparent), 0 0 16px color-mix(in srgb, var(--tone) 60%, transparent);
+  transition:left .26s cubic-bezier(.2,.8,.2,1), background-color .2s, box-shadow .2s, scale .15s; }
+.status-slider.pressed .thumb { scale:1.15; }
+.status-slider.dragging .thumb, .status-slider.dragging .track::after { transition:none; }
+.status-slider { container-type:inline-size; }
+.status-slider .ticks { display:grid; grid-template-columns:repeat(6, 1fr); }
+.status-slider .tick { text-align:center; font-size:12px; font-weight:600; line-height:18px; white-space:nowrap; color:var(--muted); transition:color .2s; letter-spacing:-.01em; }
+.status-slider .tick .short { display:none; }
+/* On a narrow phone the longest names give way to shorter ones, so no two labels touch. */
+@container (max-width:400px) { .status-slider .tick { font-size:11px; } .status-slider .tick .short { display:inline; } .status-slider .tick .short + .full { display:none; } }
+.status-slider .tick.on { color:var(--tone); }
+
+.toggles { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.inline-field { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); margin-right:4px; }
+.inline-field .stepper input { width:46px; flex:none; }
+.inline-field .stepper button { width:36px; }
+.toggle { position:relative; display:inline-flex; align-items:center; padding:0 13px; min-height:36px; border:1px solid var(--line); border-radius:99px; background:var(--raised); font-size:13px; cursor:pointer; transition:background-color .15s, border-color .15s, color .15s; }
+.toggle input { position:absolute; opacity:0; pointer-events:none; }
+.toggle:has(:checked) { background:color-mix(in srgb, var(--accent) 22%, var(--raised)); border-color:var(--accent); color:var(--text); }
+.toggle:has(:focus-visible) { box-shadow:0 0 0 2px var(--accent); }
+.notes { resize:vertical; min-height:0; field-sizing:content; max-height:30dvh; }
+.head .back { flex:none; padding:0; width:40px; font-size:22px; line-height:1; order:-1; }
 .search-form input { flex:1; }
 .stepper { display:flex; gap:6px; }
 .stepper input { flex:1; width:0; text-align:center; -moz-appearance:textfield; appearance:textfield; }
@@ -245,6 +290,19 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
   summary { line-height:44px; }
   .about a, footer a { display:inline-block; line-height:44px; min-width:44px; }
   .chips button { padding:2px 14px; }
+  .toggle { min-height:40px; }
+  /* Tapping a date opens the phone's picker, so the little calendar only takes room from the clear button. */
+  input[type=date]::-webkit-calendar-picker-indicator { display:none; }
+}
+
+/* Short screens: a smaller poster and fewer lines of description, so the editor still fits without scrolling. */
+@media (max-height:780px) {
+  .about > img, .about > .nocover { width:68px; }
+  dialog:has(.status-field) .head h2 { font-size:21px; }
+  .description.clamped { -webkit-line-clamp:2; line-clamp:2; }
+  dialog:has(.status-field) > * + * { margin-top:8px; }
+  dialog:has(.status-field) .fields { gap:6px 10px; }
+  .toggle { min-height:38px !important; }
 }
 
 /* Phones and short screens: dialogs fill the screen, with their title and Save button always in reach. */

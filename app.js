@@ -11,7 +11,9 @@ const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], ad
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
   showLists: [],
   // Swiping pages between lists unless swipe actions on titles are turned on.
-  swipeActions: false, swipeRight: 'next', swipeLeft: 'menu' });
+  swipeActions: false, swipeRight: 'next', swipeLeft: 'menu',
+  // The editor's status as a slider, or as a dropdown menu.
+  statusPicker: 'slider' });
 let state = blank();
 const filter = { kind: '', status: '', list: '', favourite: false, upnext: false, genres: [], year: '', country: '', query: '', sort: 'title', reverse: false };
 let shown = 60, visible = [];
@@ -284,9 +286,11 @@ function card(e) {
   const score = scoreText(e);
   const bump = bumped === e.key;
   if (bump) bumped = '';
+  // A tap anywhere on the card opens the editor, except on its own +1 button. Swipes and holds never count as taps.
   return h('article', { className: `card ${e.status.toLowerCase()}${bump ? ' bump' : ''}`, 'data-key': e.key,
+    onclick: ev => { if (!ev.target.closest('.step')) editor(e.key); },
     oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
-    h('button', { className: 'open', onclick: () => editor(e.key), 'aria-label': `Edit ${e.title}` }, cover(e),
+    h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
       h('h3', {}, e.favourite && h('span', { className: 'fav', title: 'Favourite' }, '♥ '), e.title),
@@ -518,10 +522,17 @@ const field = (label, control, wide) => h('label', { className: wide ? 'wide' : 
 const number = (name, value, max, step = 1) => h('input', { name, type: 'number', inputMode: step === 1 ? 'numeric' : 'decimal', min: 0, max: max || '', step, value: value || 0 });
 // − and + beside a count, since the phone's number keyboard has no arrows.
 // The field comes first so that tapping its label focuses it rather than pressing −; CSS puts − back on the left.
-const stepper = input => h('div', { className: 'stepper' },
+// A dropdown steps to the option before or after; `by` sets a bigger step than the field's own.
+function bump(input, way, by) {
+  if (input.tagName === 'SELECT') input.selectedIndex = Math.max(0, Math.min(input.options.length - 1, input.selectedIndex + way));
+  else if (by) input.value = Math.max(0, Math.min(Number(input.max) || Infinity, Math.round(((Number(input.value) || 0) + way * by) * 10) / 10));
+  else if (way > 0) input.stepUp(); else input.stepDown();
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const stepper = (input, by, what = 'One') => h('div', { className: 'stepper' },
   input,
-  h('button', { type: 'button', className: 'less', 'aria-label': 'One less', onclick: () => { input.stepDown(); input.dispatchEvent(new Event('input', { bubbles: true })); } }, '−'),
-  h('button', { type: 'button', 'aria-label': 'One more', onclick: () => { input.stepUp(); input.dispatchEvent(new Event('input', { bubbles: true })); } }, '+'));
+  h('button', { type: 'button', className: 'less', 'aria-label': `${what} less`, onclick: () => bump(input, -1, by) }, '−'),
+  h('button', { type: 'button', 'aria-label': `${what} more`, onclick: () => bump(input, 1, by) }, '+'));
 const check = (name, label, on) => h('label', { className: 'check' }, h('input', { name, type: 'checkbox', checked: on }), label);
 // The phone's date picker cannot hold AniList's partial dates (a year, or a year and month), so those stay as text.
 // A date with a clear button beside it. The field comes first, so tapping the label opens the field.
@@ -550,6 +561,122 @@ function scoreInput(name, score) {
 const formatText = e => !e.format || e.format.toLowerCase() === e.kind ? '' : e.format === 'SERIES' ? 'Whole series'
   : e.format === 'SEASON' ? 'Season' : e.format.replace(/_/g, ' ');
 
+// The editor's statuses from left to right, from given up on to finished and beyond.
+const SLIDER_ORDER = ['DROPPED', 'PAUSED', 'PLANNING', 'CURRENT', 'COMPLETED', 'REPEATING'];
+const TONE = { DROPPED: 'dropped', PAUSED: 'paused', PLANNING: 'planning', CURRENT: 'current', COMPLETED: 'completed', REPEATING: 'repeating' };
+
+// Status as a slider: tap a stop or drag the dot along, and it settles on the nearest stop when let go.
+// The choice lands in a hidden field, so auto-fill reacts to it as to any other change. A dropdown can be picked in Settings.
+function statusPicker(e) {
+  if (state.statusPicker === 'menu')
+    return field('Status', h('select', { name: 'status' }, options(SLIDER_ORDER.map(st => [st, statusLabel(st, e.kind)]), e.status)), true);
+  const input = h('input', { type: 'hidden', name: 'status', value: e.status });
+  const last = SLIDER_ORDER.length - 1;
+  // Rewatching and Rereading shorten on narrow phones, where six full names do not fit side by side.
+  const short = { REPEATING: e.kind === 'manga' ? 'Reread' : 'Rewatch' };
+  const ticks = SLIDER_ORDER.map((st, i) => h('span', { className: 'tick', 'data-stop': i },
+    short[st] && h('span', { className: 'short', 'aria-hidden': 'true' }, short[st]), h('span', { className: 'full' }, statusLabel(st, e.kind))));
+  const slider = h('div', { className: 'status-slider', role: 'slider', tabIndex: 0, 'aria-label': 'Status', 'aria-valuemin': 0, 'aria-valuemax': last },
+    h('div', { className: 'track' }, SLIDER_ORDER.map((_, i) => h('em', { style: `--i:${i}` })), h('i', { className: 'thumb' })),
+    h('div', { className: 'ticks' }, ticks));
+  const at = () => Math.max(0, SLIDER_ORDER.indexOf(input.value));
+  const light = i => ticks.forEach((t, j) => t.classList.toggle('on', i === j));
+  slider.show = (i = at()) => {
+    slider.style.setProperty('--pos', i / last);
+    slider.style.setProperty('--tone', `var(--${TONE[SLIDER_ORDER[i]]})`);
+    slider.setAttribute('aria-valuenow', i);
+    slider.setAttribute('aria-valuetext', statusLabel(SLIDER_ORDER[i], e.kind));
+    light(i);
+  };
+  const choose = i => {
+    slider.show(i);
+    if (SLIDER_ORDER[i] === input.value) return;
+    input.value = SLIDER_ORDER[i];
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  // Where a finger is along the track, from 0 at the first stop to 1 at the last.
+  const along = x => { const r = slider.querySelector('.track').getBoundingClientRect(), pad = r.width / 12; return Math.max(0, Math.min(1, (x - r.left - pad) / (r.width - pad * 2))); };
+  let drag = null;
+  slider.addEventListener('pointerdown', ev => {
+    if (ev.button > 0) return;
+    const tick = ev.target.closest('.tick');
+    drag = { id: ev.pointerId, near: tick ? Number(tick.dataset.stop) : Math.round(along(ev.clientX) * last), moved: false, x: ev.clientX };
+    slider.setPointerCapture(ev.pointerId);
+    slider.classList.add('pressed');
+    slider.show(drag.near);
+  });
+  slider.addEventListener('pointermove', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    if (!drag.moved && Math.abs(ev.clientX - drag.x) < 6) return;
+    drag.moved = true;
+    slider.classList.add('dragging');
+    const p = along(ev.clientX), near = Math.round(p * last);
+    slider.style.setProperty('--pos', p);
+    if (near !== drag.near) { drag.near = near; light(near); navigator.vibrate?.(6); }
+  });
+  const end = ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const { near } = drag;
+    drag = null;
+    slider.classList.remove('dragging', 'pressed');
+    if (ev.type === 'pointercancel') return slider.show();
+    choose(near);
+  };
+  slider.addEventListener('pointerup', end);
+  slider.addEventListener('pointercancel', end);
+  slider.addEventListener('keydown', ev => {
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[ev.key];
+    const to = ev.key === 'Home' ? 0 : ev.key === 'End' ? last : step === undefined ? null : Math.max(0, Math.min(last, at() + step));
+    if (to === null) return;
+    ev.preventDefault();
+    choose(to);
+  });
+  slider.show();
+  return h('div', { className: 'wide status-field' }, input, slider);
+}
+
+// What the title is, set out in short labelled lines for the top of the editor.
+const RELEASE = { FINISHED: 'Finished', RELEASING: 'Airing', NOT_YET_RELEASED: 'Not out yet', CANCELLED: 'Cancelled', HIATUS: 'On hiatus',
+  'Returning Series': 'Returning', Ended: 'Ended', Canceled: 'Cancelled', 'In Production': 'In production', Planned: 'Planned', Pilot: 'Pilot',
+  'Post Production': 'Coming soon', Rumored: 'Rumoured' };
+const runtime = m => m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`;
+function facts(e) {
+  const manga = e.kind === 'manga';
+  const length = e.kind === 'movie' ? e.duration && runtime(e.duration)
+    : manga ? [e.total && `${e.total} chapters`, e.volumes && `${e.volumes} volumes`].filter(Boolean).join(', ')
+    : e.total && (e.duration ? `${e.total} × ${e.duration} min` : `${e.total}`);
+  const when = e.airSeason ? `${e.airSeason[0]}${e.airSeason.slice(1).toLowerCase()} ${e.year || ''}`.trim() : e.year;
+  const release = manga && e.release === 'RELEASING' ? 'Publishing' : RELEASE[e.release];
+  const at = nextAt(e);
+  const next = at && e.next && `${e.seasons && e.next.season ? `S${e.next.season} E${e.next.seasonEpisode}` : `Ep ${e.next.episode}`}, ${new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+  return [
+    ['Type', e.kind === 'tv' ? `TV ${e.format === 'SEASON' ? 'season' : 'series'}` : [KINDS[e.kind], formatText(e)].filter(Boolean).join(', ')],
+    [e.kind === 'movie' ? 'Runtime' : manga ? 'Length' : 'Episodes', length],
+    e.seasons?.length > 1 && ['Seasons', e.seasons.length],
+    [e.airSeason ? 'Season' : 'Year', when],
+    e.kind !== 'movie' && ['Status', release],
+    ['Next', next],
+    ['Average', e.average && `${e.average}%`],
+    [e.kind === 'tv' ? 'Network' : 'Studio', e.studios.join(', '), 'span']
+  ].filter(row => row && row[1]);
+}
+
+// The full description, cut to a few lines with More to open the rest when it is longer than that.
+function description(text) {
+  if (!text) return null;
+  const p = h('p', { className: 'description clamped' }, text);
+  const more = h('button', { type: 'button', className: 'more-text', hidden: true, 'aria-expanded': 'false', onclick: () => {
+    const open = p.classList.toggle('clamped') === false;
+    more.textContent = open ? 'Less ▴' : 'More ▾';
+    more.setAttribute('aria-expanded', String(open));
+  } }, 'More ▾');
+  requestAnimationFrame(() => { more.hidden = p.scrollHeight <= p.clientHeight + 1; });
+  return h('div', { className: 'blurb' }, p, more);
+}
+
+// A box to tick, drawn as a chip that lights up when on.
+const toggle = (name, label, on, value) => h('label', { className: 'toggle' }, h('input', { name, type: 'checkbox', checked: on, ...value && { value } }), label);
+
 // Fills in what follows from a change while the form is open, the way saving would: Completed brings
 // the count to the end and today's finish date, a first episode starts it today, reaching the last episode
 // completes it. Each field filled in this way glows for a moment, so the change is seen.
@@ -559,6 +686,7 @@ function autoFill(form, e) {
     repeat: Number(get('repeat').value) || 0, startedAt: get('startedAt').value, completedAt: get('completedAt').value });
   let prev = read();
   const sync = () => {
+    form.querySelector('.status-slider')?.show();
     form.querySelectorAll('[data-status]').forEach(b => {
       const on = b.dataset.status === get('status').value;
       b.setAttribute('aria-pressed', String(on));
@@ -577,7 +705,7 @@ function autoFill(form, e) {
       el.value = next[name];
       el.nextElementSibling?.classList.contains('clear-date') && (el.nextElementSibling.hidden = !el.value);
       if (name === 'progress') el.dispatchEvent(new Event('input'));
-      const shown = name === 'status' ? form.querySelector('.status-chips') : el.closest('label') || el;
+      const shown = name === 'status' ? form.querySelector('.status-slider') || el : el.closest('label') || el;
       shown.classList.remove('filled');
       void shown.offsetWidth;
       shown.classList.add('filled');
@@ -606,19 +734,12 @@ function editor(key, back, draft) {
     progressInput.addEventListener('input', () => { const p = at(); season.value = p.season; episode.value = p.episode; });
     return field('Last episode seen', h('div', { className: 'se' }, season, episode), true);
   })() : null;
-  // Status as a row of buttons, quicker to hit with a thumb than a menu.
-  const statusInput = h('input', { type: 'hidden', name: 'status', value: e.status });
-  const statusField = h('div', { className: 'wide' }, h('span', { className: 'label' }, 'Status'), statusInput,
-    h('div', { className: 'chips status-chips', role: 'radiogroup', 'aria-label': 'Status' }, STATUSES.map(st => h('button', {
-      type: 'button', role: 'radio', 'aria-checked': String(e.status === st), 'aria-pressed': String(e.status === st), 'data-status': st,
-      onclick: () => { statusInput.value = st; statusInput.dispatchEvent(new Event('input', { bubbles: true })); }
-    }, statusLabel(st, e.kind)))));
   const form = h('form', { className: 'fields', onsubmit: event => {
     event.preventDefault();
     const data = new FormData(form);
     const num = n => Number(data.get(n)) || 0;
     const patch = {
-      status: data.get('status'), progress: num('progress'), repeat: num('repeat'), priority: num('priority'),
+      status: data.get('status'), progress: num('progress'), repeat: num('repeat'),
       notes: data.get('notes'), startedAt: data.get('startedAt'), completedAt: data.get('completedAt'),
       private: data.has('private'), hidden: data.has('hidden'), favourite: data.has('favourite'),
       customLists: data.getAll('list')
@@ -627,32 +748,28 @@ function editor(key, back, draft) {
     // Only rewrite ratings that were changed, so an untouched one keeps its original precision.
     if (num('score') !== score) Object.assign(patch, { score: num('score'), scoreFormat: state.scoreFormat });
     if (advanced.length) patch.advancedScores = { ...e.advancedScores, ...Object.fromEntries(advanced.map((n, i) => [n, num(`adv${i}`)])) };
-    const genres = data.get('genres').split(',').map(g => g.trim()).filter(Boolean);
-    if (genres.join() !== e.genres.join()) Object.assign(patch, { genres, genresEdited: true });
     // The form already shows what auto-fill would add, so a date left empty there stays empty.
     const cleared = ['startedAt', 'completedAt'].filter(f => !form.elements[f].value);
     if (draft) add(draft, patch, cleared); else change(key, patch, cleared);
     if (back) back(); else closeDialog();
     if (draft) toast(`Added ${e.title}`, [['Undo', () => remove(e.key)]]);
   } },
-    statusField,
-    field(`Score (${FORMATS[state.scoreFormat].label})`, scoreInput('score', score)),
+    statusPicker(e),
+    field(`Score (${FORMATS[state.scoreFormat].label})`, stepper(scoreInput('score', score), { POINT_100: 5, POINT_10_DECIMAL: 0.5 }[state.scoreFormat], 'Score')),
     e.kind === 'movie'
       ? field('Watched', h('select', { name: 'progress' }, options([[0, 'Not yet'], [1, 'Yes']], e.progress ? 1 : 0)))
-      : field(`${e.kind === 'manga' ? 'Chapters read' : 'Episodes watched'}${e.total ? ` (of ${e.total})` : ''}`, stepper(progressInput)),
+      : field(`${e.kind === 'manga' ? 'Chapters' : 'Episodes'}${e.total ? ` (of ${e.total})` : ''}`, stepper(progressInput)),
     sePick,
-    e.kind === 'manga' && field(`Volumes read${e.volumes ? ` (of ${e.volumes})` : ''}`, stepper(number('progressVolumes', e.progressVolumes, e.volumes))),
     field('Start date', dateInput('startedAt', e.startedAt, 'start date')),
     field('Finish date', dateInput('completedAt', e.completedAt, 'finish date')),
-    field(e.kind === 'manga' ? 'Rereads' : 'Rewatches', stepper(number('repeat', e.repeat))),
-    field('Priority', number('priority', e.priority, 5)),
+    e.kind === 'manga' && field('Rereads', stepper(number('repeat', e.repeat))),
+    e.kind === 'manga' && field(`Volumes${e.volumes ? ` (of ${e.volumes})` : ''}`, stepper(number('progressVolumes', e.progressVolumes, e.volumes))),
     advanced.map((n, i) => field(n, number(`adv${i}`, e.advancedScores[n], FORMATS[e.scoreFormat].max, 'any'))),
-    field('Genres (comma separated)', h('input', { name: 'genres', value: e.genres.join(', ') }), true),
-    field('Notes', h('textarea', { name: 'notes', rows: 3, value: e.notes }), true),
-    h('div', { className: 'wide checks' },
-      check('favourite', 'Favourite', e.favourite), check('private', 'Private', e.private), check('hidden', 'Hide from status lists', e.hidden),
-      state.customLists.map(n => h('label', { className: 'check' },
-        h('input', { name: 'list', type: 'checkbox', value: n, checked: e.customLists.includes(n) }), n))),
+    h('div', { className: 'wide toggles' },
+      e.kind !== 'manga' && h('label', { className: 'inline-field' }, h('span', {}, 'Rewatches'), stepper(number('repeat', e.repeat))),
+      toggle('favourite', '♥ Favourite', e.favourite), toggle('private', 'Private', e.private), toggle('hidden', 'Hide from lists', e.hidden),
+      state.customLists.map(n => toggle('list', n, e.customLists.includes(n), n))),
+    h('textarea', { name: 'notes', rows: 1, value: e.notes, placeholder: 'Notes', 'aria-label': 'Notes', className: 'wide notes' }),
     h('div', { className: 'wide row save-bar' },
       h('button', { type: 'submit', className: 'primary' }, draft ? 'Add to my list' : 'Save'),
       !draft && h('button', { type: 'button', className: 'danger', onclick: () => {
@@ -660,13 +777,15 @@ function editor(key, back, draft) {
         remove(key);
       } }, 'Remove')));
   autoFill(form, e);
+  const other = e.titles.find(t => t !== e.title);
   dialog(draft ? `Add ${e.title}` : e.title,
-    back && h('button', { className: 'back', onclick: back }, '‹ Back to results'),
-    h('div', { className: 'about' }, cover(e), h('div', {},
-      h('p', { className: 'muted' }, [KINDS[e.kind], formatText(e), e.year, e.studios.join(', '), e.average && `Average ${e.average}%`].filter(Boolean).join(' · ')),
-      h('p', { className: 'description' }, e.description),
-      e.url && h('a', { href: e.url, target: '_blank', rel: 'noopener' }, `Open on ${e.source === 'tmdb' ? 'TMDB' : 'AniList'}`))),
+    h('div', { className: 'about' }, cover(e), h('div', { className: 'facts' },
+      other && h('p', { className: 'alt muted' }, other),
+      h('dl', {}, facts(e).map(([k, v, span]) => h('div', { className: span || '' }, h('dt', {}, k), h('dd', { title: String(v) }, v))),
+        e.url && h('div', {}, h('dt', {}, 'Link'), h('dd', {}, h('a', { href: e.url, target: '_blank', rel: 'noopener' }, `${e.source === 'tmdb' ? 'TMDB' : 'AniList'} ↗`)))))),
+    description(e.description),
     form);
+  if (back) $('dialog').querySelector('.head').prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
 }
 
 // ---- Search and add ----
@@ -777,12 +896,14 @@ function settings() {
     state.swipeActions = data.has('swipeActions');
     state.swipeRight = data.get('swipeRight');
     state.swipeLeft = data.get('swipeLeft');
+    state.statusPicker = data.get('statusPicker');
     persist();
     render();
     closeDialog();
     refreshTmdb();
   } },
     field('Score format', h('select', { name: 'scoreFormat' }, options(Object.entries(FORMATS).map(([k, f]) => [k, f.label]), state.scoreFormat)), true),
+    field('Status in the editor', h('select', { name: 'statusPicker' }, options([['slider', 'Slider'], ['menu', 'Dropdown menu']], state.statusPicker || 'slider')), true),
     field('Theme', h('select', { name: 'theme' }, options([['dark', 'Night sky'], ['light', 'Star atlas (light)'], ['auto', 'Match my device']], document.documentElement.dataset.theme)), true),
     h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
     signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)),

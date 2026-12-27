@@ -1,6 +1,6 @@
 import { entryFromAniList } from './model.js';
 
-const MEDIA = `id type format status episodes chapters volumes duration genres seasonYear countryOfOrigin averageScore siteUrl
+const MEDIA = `id type format status season episodes chapters volumes duration genres seasonYear countryOfOrigin averageScore siteUrl
   nextAiringEpisode { episode airingAt }
   description startDate { year } title { userPreferred romaji english native } coverImage { large }
   tags { name rank isMediaSpoiler } studios(isMain: true) { nodes { name } }`;

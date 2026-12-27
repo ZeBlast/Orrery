@@ -108,7 +108,9 @@ export function mediaFromAniList(m) {
     tags: (m.tags || []).filter(t => t.rank >= 50 && !t.isMediaSpoiler).map(t => t.name),
     studios: (m.studios?.nodes || []).map(s => s.name),
     total: (kind === 'manga' ? m.chapters : m.episodes) || null, volumes: m.volumes || null,
-    duration: m.duration || null, average: m.averageScore || null, url: m.siteUrl || '', description: plain(m.description),
+    duration: m.duration || null, average: m.averageScore || null,
+    // Whether it is still coming out, and the season it began airing in (WINTER, SPRING…), for the editor's details.
+    release: m.status || '', airSeason: m.season || '', url: m.siteUrl || '', description: plain(m.description),
     ...anilistAiring(m)
   };
 }
@@ -195,6 +197,7 @@ export function mediaFromTmdb(type, d, season = null) {
   return {
     key: `tmdb:${type}:${d.id}` + (s ? `:s${season}` : ''), source: 'tmdb', fetchedAt: Date.now(), kind: type, id: d.id, season,
     airing: type === 'tv' && ['Returning Series', 'In Production', 'Planned', 'Pilot'].includes(d.status),
+    release: d.status || '',
     title: s ? `${title}: ${seasonName}` : title,
     titles: [...new Set([d.original_title || d.original_name, title].filter(Boolean))],
     cover: poster ? `https://image.tmdb.org/t/p/w342${poster}` : '',
