@@ -21,6 +21,7 @@ const VIEW = 'shelf-view';
 const VIEWS = ['grid', 'compact', 'rows'];
 const VIEW_NAMES = { grid: 'Grid', compact: 'Small grid', rows: 'List' };
 const svg = d => `<svg class="icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">${d}</svg>`;
+const HEART = { off: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>', on: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>' };
 const VIEW_ICONS = {
   grid: svg('<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>'),
   compact: svg([4, 10, 16].flatMap(y => [4, 10, 16].map(x => `<rect x="${x}" y="${y}" width="4.5" height="4.5" rx="1"/>`)).join('')),
@@ -312,9 +313,10 @@ function card(e) {
     oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
     h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e),
       behind(e) > 0 && h('b', { className: 'badge' }, `${behind(e)} new`),
+      e.favourite && h('b', { className: 'fav-mark', title: 'Favourite', innerHTML: HEART.on }),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
-      h('h3', {}, e.favourite && h('span', { className: 'fav', title: 'Favourite' }, '♥ '), e.title),
+      h('h3', { title: e.title }, e.title),
       h('p', { className: 'meta muted' }, [KINDS[e.kind], e.year].filter(Boolean).join(' · ')),
       h('p', { className: 'genres muted' }, e.genres.join(', ')),
       h('p', { className: 'status' }, statusLabel(e.status, e.kind)),
@@ -787,8 +789,9 @@ function facts(e) {
 // The full description, cut to a few lines with More to open the rest when it is longer than that.
 function description(text) {
   if (!text) return null;
-  // Descriptions often hold empty lines between paragraphs; one line break is enough.
-  const p = h('p', { className: 'description clamped' }, text.replace(/[ \t]*\n\s*\n\s*/g, '\n').trim());
+  // Empty lines stay where the description has them, each as tall as a line of text. Older saved descriptions
+  // counted AniList's line break twice, which showed as two empty lines; one is kept.
+  const p = h('p', { className: 'description clamped' }, text.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim());
   const more = h('button', { type: 'button', className: 'more-text', hidden: true, 'aria-expanded': 'false', onclick: () => {
     const open = p.classList.toggle('clamped') === false;
     more.textContent = open ? 'Less ▴' : 'More ▾';
@@ -858,6 +861,20 @@ function editor(key, back, draft) {
     progressInput.addEventListener('input', () => { const p = at(); season.value = p.season; episode.value = p.episode; });
     return field('Last episode seen', h('div', { className: 'se' }, season, episode), true);
   })() : null;
+  // Favourite is a heart beside ✕: an outline when off, filled when on. On a title already in your list it takes effect at once.
+  const favInput = h('input', { type: 'checkbox', name: 'favourite', checked: e.favourite, hidden: true });
+  const heart = h('button', { type: 'button', className: 'heart', onclick: () => {
+    favInput.checked = !favInput.checked;
+    showHeart();
+    if (!draft && state.entries[key]) { change(key, { favourite: favInput.checked }); toast(favInput.checked ? `${e.title} is a favourite` : `${e.title} is no longer a favourite`); }
+  } });
+  const showHeart = () => {
+    heart.innerHTML = HEART[favInput.checked ? 'on' : 'off'];
+    heart.setAttribute('aria-pressed', String(favInput.checked));
+    heart.setAttribute('aria-label', favInput.checked ? 'Favourite. Remove from favourites' : 'Add to favourites');
+    heart.title = favInput.checked ? 'Favourite' : 'Add to favourites';
+  };
+  showHeart();
   const form = h('form', { className: 'fields', onsubmit: event => {
     event.preventDefault();
     const data = new FormData(form);
@@ -891,8 +908,10 @@ function editor(key, back, draft) {
     advanced.map((n, i) => field(n, number(`adv${i}`, e.advancedScores[n], FORMATS[e.scoreFormat].max, 'any'))),
     h('div', { className: 'wide toggles' },
       e.kind !== 'manga' && h('label', { className: 'inline-field' }, h('span', {}, 'Rewatches'), stepper(number('repeat', e.repeat))),
-      toggle('favourite', '♥ Favourite', e.favourite), toggle('private', 'Private', e.private), toggle('hidden', 'Hide from lists', e.hidden),
-      state.customLists.map(n => toggle('list', n, e.customLists.includes(n), n))),
+      favInput, toggle('private', 'Private', e.private), toggle('hidden', 'Hide from lists', e.hidden),
+      // Your own lists can be left out of the editor in Settings; a title keeps the lists it is in either way.
+      state.hideListsInEditor ? e.customLists.map(n => h('input', { type: 'hidden', name: 'list', value: n }))
+        : state.customLists.map(n => toggle('list', n, e.customLists.includes(n), n))),
     h('textarea', { name: 'notes', rows: 1, value: e.notes, placeholder: 'Notes', 'aria-label': 'Notes', className: 'wide notes' }),
     h('div', { className: 'wide row save-bar' },
       h('button', { type: 'submit', className: 'primary' }, draft ? 'Add to my list' : 'Save'),
@@ -903,13 +922,18 @@ function editor(key, back, draft) {
   autoFill(form, e);
   const other = e.titles.find(t => t !== e.title);
   dialog(draft ? `Add ${e.title}` : e.title,
-    h('div', { className: 'about' }, cover(e), h('div', { className: 'facts' },
-      other && h('p', { className: 'alt muted' }, other),
-      h('dl', {}, facts(e).map(([k, v, span]) => h('div', { className: span || '' }, h('dt', {}, k), h('dd', { title: String(v) }, v))),
-        e.url && h('div', {}, h('dt', {}, 'Link'), h('dd', {}, h('a', { href: e.url, target: '_blank', rel: 'noopener' }, `${e.source === 'tmdb' ? 'TMDB' : 'AniList'} ↗`)))))),
-    description(e.description),
+    h('div', { className: 'about' },
+      cover(e),
+      h('div', { className: 'facts' },
+        other && h('p', { className: 'alt muted' }, other),
+        h('dl', {},
+          facts(e).map(([k, v, span]) => h('div', { className: span || '' }, h('dt', {}, k), h('dd', {}, v))),
+          e.url && h('div', {}, h('dt', {}, 'Link'), h('dd', {}, h('a', { href: e.url, target: '_blank', rel: 'noopener' }, `${e.source === 'tmdb' ? 'TMDB' : 'AniList'} ↗`))))),
+      description(e.description)),
     form);
-  if (back) $('dialog').querySelector('.head').prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
+  const head = $('dialog').querySelector('.head');
+  if (back) head.prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
+  head.querySelector('[aria-label=Close]').before(heart);
 }
 
 // ---- Search and add ----
@@ -1041,6 +1065,7 @@ function settings() {
     state.swipeRight = data.get('swipeRight');
     state.swipeLeft = data.get('swipeLeft');
     state.statusPicker = data.get('statusPicker');
+    state.hideListsInEditor = data.has('hideListsInEditor');
     // The pickers for title swipes only matter while swipe actions are on.
     for (const name of ['swipeRight', 'swipeLeft']) form.elements[name].closest('label').hidden = !state.swipeActions;
     persist();
@@ -1052,6 +1077,7 @@ function settings() {
     onchange: apply, oninput: event => { if (event.target.name === 'tmdbKey') { clearTimeout(typing); typing = setTimeout(apply, 600); } } },
     field('Score format', h('select', { name: 'scoreFormat' }, options(Object.entries(FORMATS).map(([k, f]) => [k, f.label]), state.scoreFormat)), true),
     field('Status in the editor', h('select', { name: 'statusPicker' }, options([['slider', 'Slider'], ['menu', 'Dropdown menu']], state.statusPicker || 'slider')), true),
+    h('div', { className: 'wide' }, check('hideListsInEditor', 'Hide my own lists in the editor', state.hideListsInEditor)),
     field('Theme', h('select', { name: 'theme' }, options([['dark', 'Night sky'], ['light', 'Star atlas (light)'], ['auto', 'Match my device']], document.documentElement.dataset.theme)), true),
     h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
     signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)),

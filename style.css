@@ -86,7 +86,7 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 /* Long titles stop at two lines, so a row of cards lines up; the full title is in the editor. */
 .info h3 { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .info p { font-size:12px; }
-.genres { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.genres { overflow-wrap:anywhere; }
 .status { color:var(--tone); font-weight:700; margin-top:auto; }
 .next { color:var(--muted); font-size:12px; }
 .next.new { color:var(--accent); font-weight:700; }
@@ -111,7 +111,7 @@ h3, h4 { font-size:13.5px; overflow-wrap:anywhere; }
 .rows .open .nocover { font-size:11px; padding:2px; }
 .rows .score { left:2px; right:2px; bottom:2px; padding:0; font-size:11px; text-align:center; }
 .rows .info { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"title status" "meta foot" "genres foot" "next next" "orbit orbit"; gap:2px 12px; align-items:center; padding:8px 12px; }
-.rows h3 { grid-area:title; -webkit-line-clamp:1; }
+.rows h3 { grid-area:title; -webkit-line-clamp:unset; display:block; }
 .rows .meta { grid-area:meta; }
 .rows .genres { grid-area:genres; }
 .rows .status { grid-area:status; margin:0; text-align:right; }
@@ -156,7 +156,7 @@ main > section { position:relative; overflow-x:clip; }
 .compact .step { padding:0 10px; min-height:32px !important; min-width:0 !important; font-size:12.5px; }
 .compact .score { font-size:11px; padding:1px 6px; }
 /* Friends: one update per line, poster on the left, newest first. */
-.feed { display:flex; flex-direction:column; gap:8px; max-width:720px; }
+.feed { display:flex; flex-direction:column; gap:8px; max-width:960px; }
 .feed-top { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:12.5px; }
 .activity { display:grid; grid-template-columns:52px minmax(0,1fr); gap:12px; align-items:start; padding:10px; background:var(--glass); border:1px solid var(--line); border-radius:14px; }
 .activity.text { grid-template-columns:minmax(0,1fr); }
@@ -164,14 +164,14 @@ main > section { position:relative; overflow-x:clip; }
 .activity .poster { padding:0; border:0; border-radius:8px; overflow:hidden; background:var(--raised); width:52px; min-height:0 !important; min-width:0 !important; }
 .activity .poster img, .activity .poster .nocover { display:block; width:52px; height:78px; object-fit:cover; }
 .who { display:flex; align-items:center; gap:8px; font-size:13px; min-width:0; }
-.who b { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.who b { min-width:0; overflow-wrap:anywhere; }
 .who time { margin-left:auto; font-size:12px; flex:none; }
 .avatar { width:24px; height:24px; border-radius:50%; object-fit:cover; flex:none; background:var(--raised); }
 .what { margin-top:4px; font-size:14px; }
 .title-link { display:inline; padding:0; min-height:0 !important; min-width:0 !important; background:none; border:0; border-radius:0; color:var(--accent); font-weight:700; text-align:left; position:relative; }
 /* The title reads as a link but takes a full-size tap. */
 .title-link::after { content:''; position:absolute; left:-4px; right:-4px; top:50%; height:44px; translate:0 -50%; }
-.post { margin-top:4px; font-size:14px; white-space:pre-line; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; overflow:hidden; overflow-wrap:anywhere; }
+.post { margin-top:4px; font-size:14px; white-space:pre-line; overflow-wrap:anywhere; }
 .feed-note { padding:18px 4px; display:flex; flex-direction:column; gap:8px; align-items:flex-start; }
 .feed-more { height:1px; }
 /* Search and the filter button share one line. */
@@ -257,22 +257,28 @@ dialog:has(.status-field) .fields { gap:8px 10px; }
 .check { display:flex; gap:8px; align-items:center; }
 code { overflow-wrap:anywhere; }
 /* The editor: what the title is beside its poster, then everything to set, sized to fit a phone without scrolling. */
-.about { display:flex; gap:12px; }
+.about { display:grid; grid-template-columns:84px minmax(0,1fr); grid-template-areas:'cover facts' 'blurb blurb'; gap:8px 12px; align-items:start; }
+.about > img, .about > .nocover { grid-area:cover; }
+.about > .facts { grid-area:facts; }
+.about > .blurb { grid-area:blurb; }
 .about > img, .about > .nocover { width:84px; height:auto; aspect-ratio:2/3; object-fit:cover; flex:none; align-self:start; border-radius:10px; }
 .facts { min-width:0; flex:1; display:flex; flex-direction:column; gap:4px; }
-.facts .alt { font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.facts .alt { font-size:12.5px; overflow-wrap:anywhere; }
 .facts dl { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); grid-auto-flow:row dense; gap:4px 10px; }
 .facts dl div { min-width:0; display:flex; flex-direction:column; }
 .facts dl .span { grid-column:span 2; }
 .facts dt { font-size:10px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); line-height:1.3; }
-.facts dd { font-size:13px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* Every detail shows in full: a long one wraps onto another line rather than being cut off. */
+.facts dd { font-size:13px; line-height:1.35; overflow-wrap:anywhere; }
 .facts a { font-size:13px; }
 .about .facts a { display:inline; line-height:inherit; min-width:0; position:relative; }
 /* The link stays small to look at but takes a 44px tap. */
 .about .facts a::after { content:''; position:absolute; left:-10px; right:-10px; top:50%; height:44px; translate:0 -50%; }
 .blurb { position:relative; }
 .description { white-space:pre-line; font-size:13.5px; line-height:1.4; color:color-mix(in srgb, var(--text) 85%, var(--muted)); }
-.description.clamped { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; }
+/* Cut to three lines with a fade rather than …, so an empty line never ends in a lone … . */
+.description { --lines:3; }
+.description.clamped { max-height:calc(var(--lines) * 1.4em); overflow:hidden; mask-image:linear-gradient(#000 calc(100% - 1.2em), transparent); }
 .more-text { padding:0 10px 0 2px; min-height:0 !important; min-width:0 !important; background:none; border:0; color:var(--accent); font-size:13px; font-weight:600; line-height:44px; margin:-8px 0; }
 
 /* Status slider: six stops on a line, a glowing dot in the status's own colour that slides or is dragged between them. */
@@ -307,6 +313,15 @@ code { overflow-wrap:anywhere; }
 .toggle.fav:has(:checked)::first-letter { color:var(--on-accent); }
 .toggle:has(:focus-visible) { box-shadow:0 0 0 2px var(--accent); }
 .notes { resize:vertical; min-height:0; field-sizing:content; max-height:30dvh; }
+.head .heart { flex:none; width:44px; height:44px; padding:0; display:grid; place-items:center; color:var(--fav); background:none !important; border-color:transparent !important; }
+.head .heart[aria-pressed=true] { color:var(--fav) !important; }
+.head .heart svg { transition:scale .2s cubic-bezier(.2,.8,.2,1.6); }
+.head .heart:active svg { scale:1.25; }
+/* Favourites carry a small filled heart on the poster, in every view. */
+.fav-mark { position:absolute; right:6px; top:6px; width:26px; height:26px; display:grid; place-items:center; border-radius:50%; background:#070a18cc; color:var(--fav); }
+.fav-mark svg { width:16px; height:16px; }
+.rows .fav-mark, .compact .fav-mark { right:3px; top:3px; width:20px; height:20px; }
+.rows .fav-mark svg, .compact .fav-mark svg { width:12px; height:12px; }
 .head .back { flex:none; padding:0; width:40px; font-size:22px; line-height:1; order:-1; }
 .search-form input { flex:1; }
 .kinds { margin-top:8px !important; }
@@ -320,6 +335,13 @@ code { overflow-wrap:anywhere; }
 .save-bar { justify-content:space-between; }
 .save-bar .primary { flex:1; order:2; }
 @media (min-width:701px) {
+  dialog:has(.status-field) { width:min(980px, calc(100vw - 48px)); }
+  /* The whole poster, at the width of its column. */
+  dialog .about > img, dialog .about > .nocover { width:100%; }
+  .description { --lines:5; }
+  .about { grid-template-columns:clamp(140px, 18vw, 200px) minmax(0,1fr); grid-template-rows:auto 1fr; grid-template-areas:'cover facts' 'cover blurb'; column-gap:20px; }
+  .facts dl { grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); }
+  .facts dl .span { grid-column:auto; }
   .facts dt { font-size:11px; } .facts dd, .facts a { font-size:14px; }
   .fields > label:not(.check) { font-size:13px; } .inline-field { font-size:13px; }
 }
@@ -365,7 +387,7 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
 @media (max-height:780px) {
   .about > img, .about > .nocover { width:68px; }
   dialog:has(.status-field) .head h2 { font-size:21px; }
-  .description.clamped { -webkit-line-clamp:2; line-clamp:2; }
+  .description { --lines:2; }
   dialog:has(.status-field) > * + * { margin-top:8px; }
   dialog:has(.status-field) .fields { gap:6px 10px; }
   .toggle { min-height:38px !important; }

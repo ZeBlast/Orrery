@@ -204,3 +204,8 @@ test('a date cleared here is not put back by a sync with an older AniList copy',
   const { entries } = mergeImport({ 'anilist:8': old }, {}, [fromAniList]);
   assert.deepEqual([entries['anilist:8'].startedAt, entries['anilist:8'].completedAt], ['', '']);
 });
+
+test('a description keeps its empty lines, with each AniList line break counted once', () => {
+  const m = { id: 1, type: 'ANIME', title: { romaji: 'X' }, description: 'First.<br><br>\nSecond.<br>\nThird.' };
+  assert.equal(mediaFromAniList(m).description, 'First.\n\nSecond.\nThird.');
+});

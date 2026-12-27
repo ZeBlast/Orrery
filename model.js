@@ -94,7 +94,8 @@ export const seLabel = p => p ? `S${p.season} E${p.episode}` : '';
 const fuzzy = d => !d?.year ? '' : [d.year, d.month, d.day].slice(0, !d.month ? 1 : !d.day ? 2 : 3)
   .map(n => String(n).padStart(2, '0')).join('-');
 
-const plain = html => (html || '').replace(/(\s*<br\s*\/?>\s*)+/gi, '\n').replace(/<[^>]*>/g, '')
+// Each <br> is one line break; the newline AniList puts after it is the same break, not a second one.
+const plain = html => (html || '').replace(/<br\s*\/?>[ \t]*\r?\n?/gi, '\n').replace(/<[^>]*>/g, '')
   .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
 
 export function mediaFromAniList(m) {
