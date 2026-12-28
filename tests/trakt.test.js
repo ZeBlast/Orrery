@@ -1,0 +1,185 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { newEntry } from '../model.js';
+import { traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY } from '../trakt.js';
+
+const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
+const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
+const tv = (patch = {}) => newEntry({ key: 'tmdb:tv:1', source: 'tmdb', kind: 'tv', id: 1, season: null, total: 10,
+  seasons: [{ number: 1, count: 5 }, { number: 2, count: 5 }], scoreFormat: 'POINT_10', ...patch }, 0);
+const film = (patch = {}) => newEntry({ key: 'tmdb:movie:7', source: 'tmdb', kind: 'movie', id: 7, season: null, total: 1, scoreFormat: 'POINT_10', ...patch }, 0);
+
+const library = () => traktLibrary({
+  shows: [{ plays: 7, last_watched_at: '2026-12-01T10:00:00.000Z', reset_at: null, show: show(1, { genres: ['drama'] }),
+    seasons: [{ number: 0, episodes: [{ number: 1, last_watched_at: '2026-01-01T00:00:00.000Z' }] },
+      { number: 1, episodes: [1, 2, 3, 4, 5].map(number => ({ number, last_watched_at: '2026-11-01T00:00:00.000Z' })) },
+      { number: 2, episodes: [{ number: 1, last_watched_at: '2026-12-01T10:00:00.000Z' }] }] },
+  { plays: 3, last_watched_at: '2026-10-01T00:00:00.000Z', reset_at: '2026-09-01T00:00:00.000Z', show: show(2, { genres: ['anime', 'animation'] }),
+    seasons: [{ number: 1, episodes: [{ number: 1, last_watched_at: '2026-08-01T00:00:00.000Z' }, { number: 2, last_watched_at: '2026-10-01T00:00:00.000Z' }] }] }],
+  movies: [{ plays: 2, last_watched_at: '2026-05-05T00:00:00.000Z', movie: movie(7) }],
+  watchlist: [{ type: 'show', listed_at: '2026-06-01T00:00:00.000Z', show: show(3) }, { type: 'season', listed_at: '2026-06-01T00:00:00.000Z', show: show(1), season: { number: 3 } }],
+  ratings: [{ type: 'show', rating: 8, rated_at: '2026-12-02T00:00:00.000Z', show: show(1) }, { type: 'season', rating: 6, rated_at: '2026-12-02T00:00:00.000Z', show: show(1), season: { number: 1 } }],
+  dropped: [{ hidden_at: '2026-07-01T00:00:00.000Z', type: 'show', show: show(4) }]
+});
+
+test('Trakt library: episodes count without specials, resets and anime are known', () => {
+  const items = library();
+  const one = traktView(items.get('tv:1'), tv());
+  assert.equal(one.ep, 6, 'five in season 1 and one in season 2; the special does not count');
+  assert.equal(one.rating, 8);
+  assert.equal(traktView(items.get('tv:1'), tv({ key: 'tmdb:tv:1:s1', season: 1 })).ep, 5);
+  assert.equal(traktView(items.get('tv:1'), tv({ key: 'tmdb:tv:1:s1', season: 1 })).rating, 6);
+  assert.equal(traktView(items.get('tv:1'), tv({ key: 'tmdb:tv:1:s3', season: 3 })).list, true);
+  assert.equal(traktView(items.get('tv:2'), tv({ id: 2 })).ep, 1, 'an episode watched before the reset is not counted');
+  assert.equal(items.get('tv:2').anime, true);
+  assert.equal(items.get('tv:4').drop, true);
+  assert.deepEqual(traktView(items.get('movie:7'), film()), { ep: 1, plays: 2, rating: 0, list: false, drop: false, at: Date.parse('2026-05-05T00:00:00.000Z') });
+});
+
+test('Trakt changes come in field by field', () => {
+  const snap = { ep: 4, plays: 0, rating: 7, list: false, drop: false };
+  const e = tv({ status: 'CURRENT', progress: 4, score: 7, updatedAt: 1 });
+  const view = { ep: 6, plays: 0, rating: 7, list: false, drop: false, at: Date.parse('2026-12-01T10:00:00Z') };
+  const { entry, take } = fromTrakt(e, view, snap);
+  assert.deepEqual(take, ['ep']);
+  assert.equal(entry.progress, 6);
+  assert.equal(entry.status, 'CURRENT');
+  // Reaching the end on Trakt finishes it here, dated the day it was watched.
+  const done = fromTrakt(e, { ...view, ep: 10 }, snap).entry;
+  assert.equal(done.status, 'COMPLETED');
+  assert.equal(done.completedAt, '2026-12-01');
+  // A rating on Trakt is kept in your score format.
+  assert.equal(fromTrakt(tv({ scoreFormat: 'POINT_100', score: 70 }), { ...snap, rating: 9, at: 5 }, { ...snap, rating: 7 }).entry.score, 90);
+  // Dropped on Trakt drops it here; a finished season stays finished.
+  assert.equal(fromTrakt(e, { ...snap, drop: true, at: 5 }, snap).entry.status, 'DROPPED');
+  assert.equal(fromTrakt(tv({ status: 'COMPLETED', progress: 10 }), { ...snap, drop: true, at: 5 }, snap).entry.status, 'COMPLETED');
+});
+
+test('A change waiting here beats an older one on Trakt', () => {
+  const snap = { ep: 4, plays: 0, rating: 7, list: false, drop: false };
+  const e = tv({ status: 'CURRENT', progress: 5, editedAt: 2000, updatedAt: 2000 });
+  assert.equal(fromTrakt(e, { ...snap, ep: 6, at: 1000 }, snap, { pending: true }).entry.progress, 5);
+  assert.equal(fromTrakt(e, { ...snap, ep: 6, at: 3000 }, snap, { pending: true }).entry.progress, 6);
+});
+
+test('Paused and Rewatching stay here', () => {
+  const snap = { ep: 10, plays: 0, rating: 0, list: false, drop: false };
+  const paused = tv({ status: 'PAUSED', progress: 3 });
+  assert.equal(fromTrakt(paused, { ...snap, ep: 5, at: 5 }, { ...snap, ep: 3 }).entry.status, 'PAUSED');
+  const again = tv({ status: 'REPEATING', progress: 2 });
+  assert.equal(localView(again, snap).ep, 10, 'while rewatching, Trakt keeps the show as watched');
+  assert.deepEqual(fromTrakt(again, { ...snap, at: 5 }, snap).take, []);
+});
+
+test('First match: nothing watched is lost, and the newer side wins the rest', () => {
+  const e = tv({ status: 'CURRENT', progress: 8, score: 9, updatedAt: Date.parse('2026-12-10T00:00:00Z') });
+  const view = { ep: 6, plays: 0, rating: 8, list: false, drop: false, at: Date.parse('2026-12-01T00:00:00Z') };
+  const r = fromTrakt(e, view, undefined);
+  assert.deepEqual(r.take, []);
+  assert.equal(r.push, true);
+  const older = fromTrakt({ ...e, progress: 3, updatedAt: 1 }, view, undefined);
+  assert.deepEqual(older.take, ['ep', 'rating']);
+  assert.equal(older.entry.progress, 6);
+  assert.equal(older.entry.score, 8);
+});
+
+test('A title on Trakt that is not here is added with its status', () => {
+  const items = library();
+  const e = entryFromTrakt(items.get('tv:1'), 'POINT_10');
+  assert.equal(e.key, 'tmdb:tv:1');
+  assert.equal(e.status, 'CURRENT');
+  assert.equal(e.progress, 6);
+  assert.equal(e.score, 8);
+  assert.equal(e.needsDetails, true);
+  assert.equal(entryFromTrakt(items.get('tv:3'), 'POINT_10').status, 'PLANNING');
+  assert.equal(entryFromTrakt(items.get('tv:4'), 'POINT_10').status, 'DROPPED');
+  const m = entryFromTrakt(items.get('movie:7'), 'POINT_5');
+  assert.equal(m.status, 'COMPLETED');
+  assert.equal(m.repeat, 1);
+  assert.equal(m.completedAt, '2026-05-05');
+});
+
+test('What goes to Trakt: new episodes, ratings, watchlist and drops', () => {
+  const snap = { ep: 4, plays: 0, rating: 7, list: false, drop: false };
+  const { out, next } = traktChanges(tv({ status: 'CURRENT', progress: 6, score: 8 }), snap, Date.parse('2026-12-28T00:00:00Z'));
+  assert.deepEqual(out.history.map(p => [p.season, p.episode]), [[1, 5], [2, 1]]);
+  assert.equal(out.history[0].watched_at, '2026-12-28T00:00:00.000Z');
+  assert.deepEqual(out.rate, [{ type: 'show', ids: { tmdb: 1 }, rating: 8, rated_at: '2026-12-28T00:00:00.000Z' }]);
+  assert.equal(next.ep, 6);
+  // Going back takes the episodes off Trakt's history.
+  assert.deepEqual(traktChanges(tv({ status: 'CURRENT', progress: 3, score: 7 }), snap).out.unhistory.map(p => [p.season, p.episode]), [[1, 4]]);
+  // Planning is the watchlist; dropped is Trakt's drop.
+  assert.deepEqual(traktChanges(tv({ status: 'PLANNING' }), EMPTY).out.list, [{ type: 'show', ids: { tmdb: 1 } }]);
+  const dropped = traktChanges(tv({ status: 'DROPPED', progress: 4, score: 7 }), snap).out;
+  assert.deepEqual(dropped.drop, [{ type: 'show', ids: { tmdb: 1 } }]);
+  assert.equal(dropped.unhistory.length, 0);
+  // A season on its own is rated and listed as that season.
+  assert.deepEqual(traktChanges(tv({ key: 'tmdb:tv:1:s2', season: 2, status: 'PLANNING', score: 5 }), EMPTY).out.list, [{ type: 'season', ids: { tmdb: 1 }, season: 2 }]);
+});
+
+test('A whole series waits for its seasons before episodes go', () => {
+  const r = traktChanges(tv({ seasons: null, status: 'CURRENT', progress: 2 }), { ...EMPTY });
+  assert.equal(r.wait, true);
+  assert.equal(r.out.history.length, 0);
+  assert.equal(r.next.ep, 0);
+});
+
+test('Rewatching sends plays, never takes history away', () => {
+  const snap = { ep: 10, plays: 0, rating: 0, list: false, drop: false };
+  const start = traktChanges(tv({ status: 'REPEATING', progress: 0, repeat: 0 }), snap);
+  assert.equal(start.out.unhistory.length, 0);
+  assert.equal(start.next.rep, 0);
+  const two = traktChanges(tv({ status: 'REPEATING', progress: 2 }), { ...snap, rep: 0 });
+  assert.deepEqual(two.out.history.map(p => [p.season, p.episode]), [[1, 1], [1, 2]]);
+  assert.equal(two.next.rep, 2);
+  const done = traktChanges(tv({ status: 'COMPLETED', progress: 10, repeat: 1 }), { ...snap, rep: 8 });
+  assert.deepEqual(done.out.history.map(p => [p.season, p.episode]), [[2, 4], [2, 5]]);
+  assert.equal(done.next.rep, undefined);
+  // A movie watched again is one more play.
+  const film2 = traktChanges(film({ status: 'COMPLETED', progress: 1, repeat: 1 }), { ...EMPTY, ep: 1, plays: 1 });
+  assert.equal(film2.out.history.length, 1);
+});
+
+test('A title never on Trakt goes with the date it was finished', () => {
+  const { out } = traktChanges(film({ status: 'COMPLETED', progress: 1, completedAt: '2019-04-02' }), undefined);
+  assert.equal(out.history[0].watched_at, '2019-04-02T12:00:00.000Z');
+});
+
+test('Removing here clears Trakt watchlist and rating, never history', () => {
+  const out = traktRemoval({ kind: 'tv', id: 1, season: null, snap: { ep: 5, rating: 8, list: true } });
+  assert.deepEqual(out.unrate, [{ type: 'show', ids: { tmdb: 1 } }]);
+  assert.deepEqual(out.unlist, [{ type: 'show', ids: { tmdb: 1 } }]);
+  assert.equal(out.unhistory.length, 0);
+});
+
+test('Request bodies group episodes by show and season', () => {
+  const body = traktBody([
+    { type: 'episode', ids: { tmdb: 1 }, season: 1, episode: 5, watched_at: 'x' },
+    { type: 'episode', ids: { tmdb: 1 }, season: 2, episode: 1, watched_at: 'x' },
+    { type: 'movie', ids: { tmdb: 7 }, watched_at: 'y' },
+    { type: 'show', ids: { tmdb: 3 }, rating: 9, rated_at: 'z' },
+    { type: 'season', ids: { tmdb: 1 }, season: 2, rating: 6 }
+  ]);
+  assert.deepEqual(body.movies, [{ ids: { tmdb: 7 }, watched_at: 'y' }]);
+  assert.deepEqual(body.shows, [{ ids: { tmdb: 3 }, rating: 9, rated_at: 'z' },
+    { ids: { tmdb: 1 }, seasons: [{ number: 1, episodes: [{ number: 5, watched_at: 'x' }] }, { number: 2, episodes: [{ number: 1, watched_at: 'x' }], rating: 6 }] }]);
+});
+
+test('Scores become Trakt’s 1 to 10', () => {
+  assert.equal(traktRating({ score: 85, scoreFormat: 'POINT_100' }), 9);
+  assert.equal(traktRating({ score: 3, scoreFormat: 'POINT_5' }), 6);
+  assert.equal(traktRating({ score: 2, scoreFormat: 'POINT_100' }), 1);
+  assert.equal(traktRating({ score: 0, scoreFormat: 'POINT_10' }), 0);
+});
+
+test('Sign-in address carries a PKCE challenge and no secret', async () => {
+  const { url, verifier, state } = await traktSignInUrl('abc123', 'https://example.github.io/Orrery/');
+  const u = new URL(url);
+  assert.equal(u.origin, 'https://auth.trakt.tv');
+  assert.equal(u.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(u.searchParams.get('state'), state);
+  assert.ok(verifier.length >= 43 && verifier.length <= 128);
+  const digest = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))).toString('base64url');
+  assert.equal(u.searchParams.get('code_challenge'), digest);
+  assert.equal(u.searchParams.get('client_secret'), null);
+});

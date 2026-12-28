@@ -2,12 +2,16 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
+import { traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
+  traktChanges, traktRemoval, traktBody, TRAKT_SENDS } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
 
 const $ = id => document.getElementById(id);
 const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
   anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
+  // Trakt, for TV and movies: the app ID, the sign-in, and changes waiting to go.
+  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
   showLists: [],
   // Swiping pages between lists unless swipe actions on titles are turned on.
@@ -72,7 +76,10 @@ async function refreshTmdb() {
       const found = d && (e.season === null || d.seasons?.some(s => s.season_number === e.season));
       if (found) {
         const media = mediaFromTmdb(e.kind, d, e.season);
-        state.entries[key] = { ...e, ...media, genres: e.genresEdited ? e.genres : media.genres };
+        const next = { ...e, ...media, genres: e.genresEdited ? e.genres : media.genres, needsDetails: false };
+        // A show brought in from Trakt is known to be finished only once TMDB says how many episodes it has.
+        if (e.needsDetails && next.status === 'CURRENT' && next.total && next.progress >= next.total && !next.airing) next.status = 'COMPLETED';
+        state.entries[key] = next;
       } else if (gone || d || (!state.tmdbKey && tmdbAge(e) > REFRESH_AFTER) || tmdbAge(e) > EXPIRES_AFTER) {
         state.entries[key] = stripTmdb(e);
       }
@@ -133,6 +140,7 @@ function put(entry) {
   state.entries[entry.key] = entry;
   delete state.deleted[entry.key];
   // Undoing a removal that has not reached AniList yet simply cancels it.
+  if (state.traktOutbox[entry.key]?.op === 'delete') delete state.traktOutbox[entry.key];
   if (state.outbox[entry.key]?.op === 'delete') delete state.outbox[entry.key];
   else queue(entry.key, 'save', { fav: !!was && was.favourite !== entry.favourite || !was && entry.favourite });
   persist();
@@ -183,7 +191,8 @@ function remove(key) {
   queue(key, 'delete', { entry: before });
   persist();
   render();
-  toast(signedIn() && state.pushChanges && before.source === 'anilist' ? `Removed ${before.title} here and from AniList` : `Removed ${before.title}`,
+  toast(signedIn() && state.pushChanges && before.source === 'anilist' ? `Removed ${before.title} here and from AniList`
+    : traktOn() && before.trakt && (before.trakt.list || before.trakt.rating) ? `Removed ${before.title} here and from your Trakt watchlist and ratings` : `Removed ${before.title}`,
     [['Undo', () => put(before)]]);
 }
 
@@ -202,6 +211,7 @@ const signedIn = () => !!state.anilistToken;
 let flushing = false, flushTimer;
 function queue(key, op, { entry, fav = false } = {}) {
   const e = op === 'delete' ? entry : state.entries[key];
+  if (e?.source === 'tmdb') return queueTrakt(key, op, e);
   // A title removed on AniList is never sent back, or it would quietly reappear there.
   if (!signedIn() || !state.pushChanges || e?.source !== 'anilist' || e.goneFromAniList) return;
   state.outbox[key] = op === 'delete' ? { op, kind: e.kind, mediaId: e.id, listId: e.listId || null, at: Date.now() }
@@ -265,6 +275,165 @@ async function finishSignIn() {
   } catch (error) {
     toast(`AniList sign-in did not work: ${error.message}`);
   }
+}
+
+// ---- Trakt, for TV and movies ----
+// Changes to movies and shows wait in their own outbox, like AniList's, and go a moment later in a few requests.
+const traktOn = () => !!state.traktToken?.access;
+const traktRedirect = () => location.origin + location.pathname;
+let traktFlushing = false, traktTimer;
+function queueTrakt(key, op, e) {
+  if (!traktOn() || !state.traktPush) return;
+  // A removal takes the title off Trakt's watchlist and ratings; what you watched stays in your Trakt history.
+  if (op === 'delete') {
+    if (!e.trakt || !(e.trakt.list || e.trakt.rating)) { delete state.traktOutbox[key]; return; }
+    state.traktOutbox[key] = { op, kind: e.kind, id: e.id, season: e.season ?? null, snap: e.trakt, at: Date.now() };
+  } else state.traktOutbox[key] = { op };
+  clearTimeout(traktTimer);
+  traktTimer = setTimeout(() => flushTrakt(), op === 'delete' ? 10e3 : 2e3);
+}
+
+// The sign-in lasts a week; it is renewed a day before it ends. A refused renewal ends the sign-in.
+async function traktAccess() {
+  const t = state.traktToken;
+  if (!t?.access) throw Object.assign(new Error('Not signed in to Trakt.'), { signedOut: true });
+  if (t.refresh && t.expiresAt - Date.now() < 864e5) {
+    try { state.traktToken = await traktRefresh(state.traktClientId, traktRedirect(), t.refresh); await persist(); }
+    catch (error) { if (error.signedOut || t.expiresAt < Date.now()) throw Object.assign(error, { signedOut: true }); }
+  }
+  return state.traktToken.access;
+}
+const traktCall = async (method, path, body) => trakt(state.traktClientId, await traktAccess(), method, path, body);
+
+async function flushTrakt({ quiet = false } = {}) {
+  if (traktFlushing || !traktOn() || !Object.keys(state.traktOutbox).length) return true;
+  traktFlushing = true;
+  const jobs = [], parts = Object.fromEntries(TRAKT_SENDS.map(([k]) => [k, []]));
+  let later = false;
+  for (const [key, job] of Object.entries(state.traktOutbox)) {
+    if (job.op === 'delete' && Date.now() - job.at < 9e3) { later = true; continue; }
+    const e = state.entries[key];
+    let out, next = null, wait = false;
+    if (job.op === 'delete') out = traktRemoval(job);
+    else if (e?.source === 'tmdb') ({ out, next, wait } = traktChanges(e, e.trakt));
+    else { delete state.traktOutbox[key]; continue; }
+    for (const k in out) parts[k].push(...out[k]);
+    jobs.push({ key, job, next, wait });
+  }
+  let ok = true;
+  try {
+    let first = true;
+    for (const [part, path] of TRAKT_SENDS) {
+      if (!parts[part].length) continue;
+      // Trakt takes about one change a second.
+      if (!first) await new Promise(r => setTimeout(r, 1100));
+      first = false;
+      await traktCall('POST', path, traktBody(parts[part]));
+    }
+    for (const { key, job, next, wait } of jobs) {
+      if (next && state.entries[key]) state.entries[key] = { ...state.entries[key], trakt: { ...next, at: Date.now() } };
+      if (state.traktOutbox[key] === job && !wait) delete state.traktOutbox[key];
+    }
+  } catch (error) {
+    ok = false;
+    if (error.signedOut) { traktFlushing = false; traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.'); return false; }
+    if (!quiet) toast(`Could not send changes to Trakt: ${error.message} Orrery will try again.`);
+  }
+  traktFlushing = false;
+  if (later) { clearTimeout(traktTimer); traktTimer = setTimeout(() => flushTrakt(), 10e3); }
+  await persist();
+  return ok;
+}
+
+// Reads your Trakt account and takes in what changed there since the last sync. Titles on Trakt that are not here
+// are added, except anime, which comes from AniList. Returns how many titles were added and changed.
+async function pullTrakt() {
+  const activity = await traktCall('GET', '/sync/last_activities');
+  const mark = JSON.stringify(activity?.all ?? activity);
+  // Trakt says when anything in your account last changed, so an unchanged account needs no full read.
+  if (mark === state.traktActivity && state.traktLastSync) { state.traktLastSync = Date.now(); return { added: 0, changed: 0 }; }
+  const items = traktLibrary(await readTrakt(path => traktCall('GET', path)));
+  const count = { added: 0, changed: 0 };
+  const matched = new Set();
+  const linked = Object.values(state.entries).filter(e => e.source === 'tmdb' && (e.kind === 'tv' || e.kind === 'movie'));
+  // An empty answer while titles here were on Trakt is more likely a fault on Trakt's side than a cleared account.
+  if (!items.size && linked.some(e => e.trakt && (e.trakt.ep || e.trakt.list || e.trakt.rating))) throw new Error('Trakt sent back an empty library, so nothing was changed here.');
+  for (const e of linked) {
+    const it = items.get(`${e.kind}:${e.id}`);
+    if (it) matched.add(`${e.kind}:${e.id}`);
+    if (!it && !e.trakt) continue;
+    const view = traktView(it, e);
+    const pending = !!state.traktOutbox[e.key];
+    const { entry, take, push } = fromTrakt(e, view, e.trakt, { pending });
+    const { at, ...snap } = view;
+    state.entries[e.key] = { ...entry, trakt: { ...snap, rep: e.trakt?.rep, at: Date.now() } };
+    if (take.length) count.changed++;
+    if (push && !pending) queueTrakt(e.key, 'save', state.entries[e.key]);
+  }
+  for (const [id, it] of items) {
+    if (matched.has(id) || it.anime) continue;
+    const key = `tmdb:${it.kind}:${it.id}`;
+    // Only what you watched, have on your watchlist or dropped; a rating alone does not add a title.
+    if (!it.plays && !it.seasons.size && !it.list && !it.drop) continue;
+    if (state.deleted[key] >= it.at) continue;
+    state.entries[key] = entryFromTrakt(it, state.scoreFormat);
+    count.added++;
+  }
+  Object.assign(state, { traktActivity: mark, traktLastSync: Date.now() });
+  if (count.added) refreshTmdb();
+  return count;
+}
+
+async function traktSignIn(clientId) {
+  const { url, verifier, state: check } = await traktSignInUrl(clientId, traktRedirect());
+  localStorage.setItem('orrery-trakt-signin', JSON.stringify({ verifier, check, clientId, redirect: traktRedirect() }));
+  location.href = url;
+}
+
+function traktSignOut(message, revoke = false) {
+  if (revoke && state.traktToken?.access) traktRevoke(state.traktClientId, state.traktToken.access);
+  Object.assign(state, { traktToken: null, traktOutbox: {}, traktActivity: '' });
+  persist();
+  render();
+  if (message) toast(message);
+}
+
+// Trakt sends the sign-in back as ?code= in the page address, with the check Orrery sent. It is read once.
+async function finishTraktSignIn() {
+  const params = new URLSearchParams(location.search);
+  const code = params.get('code'), refused = params.get('error');
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('orrery-trakt-signin')); } catch { /* no sign-in started here */ }
+  if (!saved || !code && !refused) return;
+  localStorage.removeItem('orrery-trakt-signin');
+  history.replaceState(null, '', location.pathname + location.hash);
+  if (refused) return toast('Trakt sign-in was cancelled.');
+  if (params.get('state') !== saved.check) return toast('That Trakt sign-in did not come from this page. Try again from Settings.');
+  try {
+    state.traktToken = await traktExchange(saved.clientId, saved.redirect, code, saved.verifier);
+    state.traktClientId = saved.clientId;
+    const me = await traktCall('GET', '/users/settings');
+    state.traktUser = me?.user?.username || me?.user?.name || '';
+    Object.assign(state, { traktActivity: '', traktLastSync: 0 });
+    await persist();
+    toast(`Signed in to Trakt${state.traktUser ? ` as ${state.traktUser}` : ''}`);
+    await sync({ manual: true });
+  } catch (error) {
+    state.traktToken = null;
+    await persist();
+    toast(`Trakt sign-in did not work: ${error.message}`);
+  }
+}
+
+// Movies and shows here that Trakt has never had, sent once on request with the dates you finished them.
+const unsentToTrakt = () => Object.values(state.entries).filter(e => e.source === 'tmdb' && !e.trakt
+  && (e.progress || e.score || e.status === 'PLANNING' || e.status === 'COMPLETED' || e.status === 'DROPPED' && e.kind === 'tv'));
+function sendAllToTrakt() {
+  const list = unsentToTrakt();
+  if (!list.length) return toast('Every movie and show here is already on Trakt.');
+  if (!confirm(`Send ${list.length} movie${list.length === 1 ? '' : 's'} and show${list.length === 1 ? '' : 's'} to Trakt? Watched episodes and movies go into your Trakt history, with the date you finished them where there is one, and Planning goes on your watchlist.`)) return;
+  for (const e of list) queueTrakt(e.key, 'save', e);
+  flushTrakt().then(ok => toast(ok ? `Sent ${list.length} title${list.length === 1 ? '' : 's'} to Trakt` : 'Some titles could not be sent to Trakt yet. Orrery will try again.'));
 }
 
 // Air dates for anime still coming out, including ones added here that are not on your AniList.
@@ -708,8 +877,9 @@ function render() {
   $('view').title = `Switch to ${VIEW_NAMES[nextView].toLowerCase()}`;
   $('view').setAttribute('aria-label', $('view').title);
   // Once an AniList account is known, the button syncs it; importing again is in Settings.
-  $('import').replaceChildren(...state.username || signedIn() ? ['Sync', h('span', { className: 'long' }, ' AniList')] : ['Import', h('span', { className: 'long' }, ' AniList')]);
-  $('import').title = state.username || signedIn() ? `Sync with ${state.username} on AniList${state.lastSync ? ` (last synced ${ago(state.lastSync)})` : ''}` : 'Import your AniList';
+  const aniOn = state.username || signedIn();
+  $('import').replaceChildren(...aniOn || traktOn() ? ['Sync', h('span', { className: 'long' }, aniOn && traktOn() ? '' : aniOn ? ' AniList' : ' Trakt')] : ['Import', h('span', { className: 'long' }, ' AniList')]);
+  $('import').title = aniOn || traktOn() ? `Sync with ${[aniOn && `${state.username} on AniList`, traktOn() && 'Trakt'].filter(Boolean).join(' and ')}${Math.max(state.lastSync, state.traktLastSync) ? ` (last synced ${ago(Math.max(state.lastSync, state.traktLastSync))})` : ''}` : 'Import your AniList';
   $('sort').value = filter.sort;
   // Up next keeps its own order: what is out first, then what airs soonest.
   $('sort').disabled = $('reverse').disabled = filter.upnext;
@@ -1341,6 +1511,38 @@ async function seasonDialog(shift = 0) {
 
 // ---- Settings, import, stats, lists ----
 // Settings take effect as soon as they change; there is nothing to save and nothing lost by closing.
+// Signing in to Trakt needs a Trakt app of your own, whose redirect address and JavaScript (CORS) origin are this page's.
+function traktSection(here) {
+  const waiting = Object.keys(state.traktOutbox).length;
+  const line = h('p', { className: 'muted' }, traktOn()
+    ? `Signed in${state.traktUser ? ` as ${state.traktUser}` : ''}. TV and movies sync both ways${state.traktPush ? '' : ' (sending is off, so changes here stay here)'}. `
+      + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to Trakt.` : '')
+    : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.');
+  if (traktOn()) {
+    const unsent = unsentToTrakt().length;
+    // Outside the settings form, so it saves by itself.
+    const sending = h('div', { className: 'wide', onchange: event => { state.traktPush = event.target.checked; persist(); } },
+      check('traktPush', 'Send my TV and movie changes to Trakt', state.traktPush));
+    return h('div', {}, line, sending,
+      h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings and keeps your watch history there. Anime on Trakt is left out, since anime comes from AniList.'),
+      h('div', { className: 'row wrap' },
+        h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = 'Synced.'; } }, 'Sync now'),
+        unsent > 0 && h('button', { onclick: sendAllToTrakt }, `Send ${unsent} title${unsent === 1 ? '' : 's'} Trakt does not have`),
+        h('button', { onclick: () => { traktSignOut('Signed out of Trakt.', true); closeDialog(); } }, 'Sign out')));
+  }
+  const clientId = h('input', { value: state.traktClientId, placeholder: 'Client ID', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, 'aria-label': 'Trakt app Client ID' });
+  return h('details', {}, h('summary', {}, 'Sign in with Trakt'), line,
+    h('p', { className: 'muted' }, 'Once, on trakt.tv: open Settings → Your API Apps → New Application. Give it any name, set the Redirect URI to exactly ',
+      h('code', {}, here), ' and JavaScript (CORS) origins to ', h('code', {}, location.origin), ', and save. Copy its Client ID here. The Client ID is not secret; Orrery never needs the Client Secret, so leave that on Trakt. Then press Sign in and approve Orrery on Trakt.'),
+    h('div', { className: 'row' }, clientId,
+      h('button', { className: 'primary', onclick: () => {
+        const id = clientId.value.trim();
+        if (!/^[0-9a-f]{20,}$/i.test(id)) return toast('Paste the Client ID of your Trakt app first.');
+        state.traktClientId = id;
+        persist().then(() => traktSignIn(id)).catch(error => toast(`Could not start the Trakt sign-in: ${error.message}`));
+      } }, 'Sign in')));
+}
+
 function settings() {
   const apply = () => {
     const data = new FormData(form);
@@ -1400,7 +1602,7 @@ function settings() {
       ...REGIONS.map(c => [c, regionName(c)]).sort((a, b) => a[1].localeCompare(b[1]))], state.watchRegion || '')), true),
     h('p', { className: 'wide muted' }, 'The editor shows where a movie or show streams in this country (from JustWatch, through TMDB). For anime it lists the streaming sites AniList knows.'),
     section('AniList'),
-    h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
+    h('div', { className: 'wide' }, check('autoSync', 'Sync with AniList and Trakt by itself, at most every 5 minutes, while Orrery is open', state.autoSync)),
     signedIn() && h('div', { className: 'wide' }, check('pushChanges', 'Send my anime and manga changes to AniList, removals included', state.pushChanges)));
   const syncLine = () => {
     const waiting = Object.keys(state.outbox).length;
@@ -1432,6 +1634,8 @@ function settings() {
           state.anilistClientId = id;
           persist().then(() => signIn(id));
         } }, 'Sign in'))),
+    h('h3', {}, 'Trakt'),
+    traktSection(here),
     h('h3', {}, 'Custom lists'),
     h('p', { className: 'muted' }, 'Make, rename or delete your own lists. A list you make shows on the main screen; others can be turned on above.'),
     h('div', { className: 'row wrap' }, h('button', { onclick: listsDialog }, state.customLists.length ? 'New list or edit lists' : 'New list')),
@@ -1445,13 +1649,13 @@ function settings() {
     h('p', { className: 'muted' }, 'Backups hold only the TMDB number of each movie and show, plus what you entered. Restoring fetches the titles and posters again, which needs your TMDB key.'),
     // Kept apart from Backup, so it is never pressed by mistake next to it.
     h('h3', { className: 'danger-zone' }, 'Erase'),
-    h('p', { className: 'muted' }, 'Removes your whole library from this browser. Nothing is removed from AniList.'),
+    h('p', { className: 'muted' }, 'Removes your whole library from this browser. Nothing is removed from AniList or Trakt.'),
     h('div', { className: 'row wrap' },
       h('button', { className: 'danger', onclick: () => {
-        if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList.')) return;
+        if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList or Trakt.')) return;
         // Keys and the AniList sign-in are settings, not part of the library.
-        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges } = state;
-        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges };
+        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush } = state;
+        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush };
         filter.list = '';
         persist();
         render();
@@ -1462,7 +1666,7 @@ function settings() {
 // iPhone and iPad (an iPad can call itself a Mac), where a download from a home screen app has nowhere to go.
 const apple = /iP(hone|ad|od)/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 async function backup() {
-  const { tmdbKey, anilistToken, outbox, ...data } = state;
+  const { tmdbKey, anilistToken, outbox, traktToken, traktOutbox, traktActivity, ...data } = state;
   data.entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(e)]));
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   // On an iPhone the share menu offers Save to Files (or AirDrop, Mail…); elsewhere the file downloads as before.
@@ -1482,8 +1686,9 @@ async function restore(file) {
     if (data.version !== 1 || typeof data.entries !== 'object') throw new Error();
     if (!confirm(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`)) return;
     const entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(newEntry(e))]));
-    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges } = state;
-    state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {} };
+    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush } = state;
+    state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {},
+      traktClientId, traktToken, traktUser, traktPush, traktOutbox: {}, traktActivity: '' };
     persist();
     render();
     closeDialog();
@@ -1511,12 +1716,28 @@ function applyImport(got, overwrite) {
 const SYNC_EVERY = 5 * 60e3;
 let syncing = false, lastTry = 0;
 async function sync({ manual = false } = {}) {
-  if (syncing || !state.username && !signedIn()) return;
-  if (!manual && (!state.autoSync || Date.now() - Math.max(state.lastSync, lastTry) < SYNC_EVERY)) return;
+  const ani = !!(state.username || signedIn());
+  if (syncing || !ani && !traktOn()) return;
+  if (!manual && (!state.autoSync || Date.now() - Math.max(state.lastSync, state.traktLastSync, lastTry) < SYNC_EVERY)) return;
   syncing = true;
   lastTry = Date.now();
   $('import').disabled = manual;
-  if (manual) toast('Syncing with AniList…');
+  if (manual) toast(`Syncing with ${ani && traktOn() ? 'AniList and Trakt' : ani ? 'AniList' : 'Trakt'}…`);
+  // Trakt goes first and on its own, so a fault on one side never stops the other.
+  if (traktOn()) {
+    try {
+      const sent = await flushTrakt({ quiet: !manual });
+      const count = await pullTrakt();
+      await persist();
+      render();
+      if (count.added || count.changed) toast(`Synced with Trakt: ${count.added} new, ${count.changed} changed`);
+      else if (manual && sent && !ani) toast('Up to date with Trakt');
+    } catch (error) {
+      if (error.signedOut) traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.');
+      else if (manual) toast(`Trakt: ${error.message}`);
+    }
+    if (!ani) { $('import').disabled = syncing = false; return; }
+  }
   try {
     // Changes made here go first, so the pull that follows already has them.
     const sent = await flushOutbox({ quiet: !manual });
@@ -1683,7 +1904,7 @@ function listsDialog() {
 
 // ---- Start ----
 $('add').onclick = () => addDialog('');
-$('import').onclick = () => state.username ? sync({ manual: true }) : importDialog();
+$('import').onclick = () => state.username || traktOn() ? sync({ manual: true }) : importDialog();
 $('emptyImport').onclick = importDialog;
 $('emptyAdd').onclick = () => addDialog('');
 $('online').onclick = () => { searchKind = 'all'; addDialog(filter.query.trim()); };
@@ -2044,7 +2265,7 @@ addEventListener('wheel', e => { if (e.ctrlKey && e.cancelable) e.preventDefault
 const tick = () => refreshTmdb().then(() => sync()).then(refreshAnime);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 // While Orrery stays open, it checks once a minute whether five minutes have passed.
-setInterval(() => { if (!document.hidden) { sync().then(refreshAnime); flushOutbox({ quiet: true }); } }, 60e3);
+setInterval(() => { if (!document.hidden) { sync().then(refreshAnime); flushOutbox({ quiet: true }); flushTrakt({ quiet: true }); } }, 60e3);
 const redrawSky = startSky($('sky'));
 // The phone's status bar follows the theme that is showing.
 const tint = () => document.querySelector('meta[name=theme-color]').content = (document.documentElement.dataset.theme === 'light' || document.documentElement.dataset.theme === 'auto' && matchMedia('(prefers-color-scheme: light)').matches ? '#fbf8f0' : '#10152b');
@@ -2063,4 +2284,5 @@ try {
 }
 render();
 await finishSignIn();
+await finishTraktSignIn();
 tick();

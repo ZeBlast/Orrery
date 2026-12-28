@@ -1,0 +1,314 @@
+// Trakt: sign-in, reading your history, watchlist, ratings and dropped shows, and sending changes made here.
+// The pure rules (what Trakt's data means for a title here, and what to send back) have no DOM, so Node tests them.
+import { convertScore, seasonEpisode, applyRules, today, newEntry } from './model.js';
+
+const API = 'https://api.trakt.tv';
+const AUTH = 'https://auth.trakt.tv';
+
+// ---- Sign-in with PKCE: the page proves itself with a one-time code, so no secret is ever in it ----
+const base64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const random = n => base64url(crypto.getRandomValues(new Uint8Array(n)));
+
+export async function traktSignInUrl(clientId, redirect) {
+  const verifier = random(48), state = random(16);
+  const challenge = base64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const query = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirect, state,
+    code_challenge: challenge, code_challenge_method: 'S256' });
+  return { url: `${AUTH}/oauth/authorize?${query}`, verifier, state };
+}
+
+const unreachable = () => `Could not reach Trakt. Check your connection, and that your Trakt app lists ${typeof location === 'undefined' ? 'this site' : location.origin} under JavaScript (CORS) origins.`;
+
+async function post(url, body) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+  const data = await res?.json().catch(() => null);
+  if (res?.ok) return data;
+  const error = new Error(!res ? unreachable() : data?.error_description || data?.error || `Trakt returned an error (${res.status}).`);
+  error.status = res?.status;
+  error.signedOut = res?.status === 400 || res?.status === 401;
+  throw error;
+}
+
+// The token Trakt gives for a sign-in lasts a week; a refresh token gets the next one, and can be used only once.
+const token = t => ({ access: t.access_token, refresh: t.refresh_token, expiresAt: ((t.created_at || 0) * 1000 || Date.now()) + (t.expires_in || 7 * 86400) * 1000 });
+export const traktExchange = async (clientId, redirect, code, verifier) =>
+  token(await post(`${AUTH}/oauth/token`, { code, client_id: clientId, redirect_uri: redirect, grant_type: 'authorization_code', code_verifier: verifier }));
+export const traktRefresh = async (clientId, redirect, refresh) =>
+  token(await post(`${AUTH}/oauth/token`, { refresh_token: refresh, client_id: clientId, redirect_uri: redirect, grant_type: 'refresh_token' }));
+export const traktRevoke = (clientId, access) => post(`${AUTH}/oauth/revoke`, { token: access, client_id: clientId }).catch(() => {});
+
+// ---- Calls to the API ----
+const wait = ms => new Promise(r => setTimeout(r, ms));
+export async function trakt(clientId, access, method, path, body) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(API + path, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'trakt-api-version': '2', 'trakt-api-key': clientId, ...(access && { Authorization: `Bearer ${access}` }) },
+      ...(body && { body: JSON.stringify(body) })
+    }).catch(() => null);
+    // Trakt allows about one change a second; it says how long to wait when that is passed.
+    if (res?.status === 429 && attempt < 3) { await wait((Number(res.headers.get('Retry-After')) || 2) * 1000); continue; }
+    if (res?.ok) return res.status === 204 ? null : res.json().catch(() => null);
+    const error = new Error(!res ? unreachable() : res.status === 401 ? 'Your Trakt sign-in has ended.'
+      : res.status === 403 ? 'Trakt did not accept the app ID. Check it in Settings.' : `Trakt returned an error (${res.status}).`);
+    error.status = res?.status;
+    error.signedOut = res?.status === 401;
+    throw error;
+  }
+}
+
+// Lists that come in pages. An empty page, or one that adds nothing new (in case Trakt sends the whole list every
+// time), ends it; a short page does not, since Trakt may send fewer than asked for.
+async function pages(get, path, limit = 100) {
+  const out = [], seen = new Set();
+  for (let page = 1; page <= 100; page++) {
+    const rows = await get(`${path}${path.includes('?') ? '&' : '?'}page=${page}&limit=${limit}`) || [];
+    const fresh = rows.filter(r => { const id = JSON.stringify([r.type, r.id, r.show?.ids?.trakt, r.movie?.ids?.trakt, r.season?.ids?.trakt]); return !seen.has(id) && seen.add(id); });
+    out.push(...fresh);
+    if (!rows.length || !fresh.length) break;
+  }
+  return out;
+}
+
+// Everything Orrery reads from your Trakt account, in one go.
+export async function readTrakt(get) {
+  const [shows, movies, watchlist, ratings, dropped] = [
+    await get('/sync/watched/shows?extended=full'),
+    await get('/sync/watched/movies?extended=full'),
+    await pages(get, '/sync/watchlist?extended=full'),
+    await pages(get, '/sync/ratings'),
+    await pages(get, '/users/hidden/dropped')
+  ];
+  return { shows: shows || [], movies: movies || [], watchlist, ratings, dropped };
+}
+
+// ---- What Trakt's data says, title by title ----
+const time = s => (s && Date.parse(s)) || 0;
+export const EMPTY = Object.freeze({ ep: 0, plays: 0, rating: 0, list: false, drop: false });
+const FIELDS = ['ep', 'plays', 'rating', 'list', 'drop'];
+
+// One record per movie or show, by its TMDB number. A show's episodes watched before its progress was reset on
+// Trakt (to watch it again) do not count towards where you are.
+export function traktLibrary({ shows = [], movies = [], watchlist = [], ratings = [], dropped = [] }) {
+  const items = new Map();
+  const item = (kind, media, at = 0) => {
+    const id = media?.ids?.tmdb;
+    if (!id) return null;
+    const key = `${kind}:${id}`;
+    if (!items.has(key)) items.set(key, { kind, id, title: '', year: null, anime: false, seasons: new Map(), plays: 0, list: false,
+      listSeasons: new Set(), rating: 0, seasonRatings: new Map(), drop: false, at: 0 });
+    const it = items.get(key);
+    it.title ||= media.title || '';
+    it.year ||= media.year || null;
+    if ((media.genres || []).includes('anime')) it.anime = true;
+    it.at = Math.max(it.at, at);
+    return it;
+  };
+  for (const w of shows) {
+    const it = item('tv', w.show, Math.max(time(w.last_watched_at), time(w.last_updated_at)));
+    if (!it) continue;
+    const reset = time(w.reset_at);
+    for (const s of w.seasons || []) {
+      const eps = new Set((s.episodes || []).filter(e => !reset || time(e.last_watched_at) > reset).map(e => e.number));
+      if (eps.size) it.seasons.set(s.number, eps);
+    }
+  }
+  for (const w of movies) {
+    const it = item('movie', w.movie, Math.max(time(w.last_watched_at), time(w.last_updated_at)));
+    if (it) it.plays = w.plays || 0;
+  }
+  for (const w of watchlist) {
+    if (w.type === 'movie') { const it = item('movie', w.movie, time(w.listed_at)); if (it) it.list = true; }
+    else if (w.type === 'show') { const it = item('tv', w.show, time(w.listed_at)); if (it) it.list = true; }
+    else if (w.type === 'season' && w.season) { const it = item('tv', w.show, time(w.listed_at)); if (it) it.listSeasons.add(w.season.number); }
+  }
+  for (const r of ratings) {
+    if (r.type === 'movie' || r.type === 'show') { const it = item(r.type === 'show' ? 'tv' : 'movie', r[r.type], time(r.rated_at)); if (it) it.rating = r.rating || 0; }
+    else if (r.type === 'season' && r.season) { const it = item('tv', r.show, time(r.rated_at)); if (it) it.seasonRatings.set(r.season.number, r.rating || 0); }
+  }
+  for (const d of dropped) {
+    const it = d.show && item('tv', d.show, time(d.hidden_at));
+    if (it) it.drop = true;
+  }
+  return items;
+}
+
+// What Trakt has for one title here: a whole series, one season, or a movie. Episodes are counted, specials left out.
+export function traktView(it, e) {
+  if (!it) return { ...EMPTY, at: 0 };
+  if (e.kind === 'movie') return { ep: it.plays ? 1 : 0, plays: it.plays, rating: it.rating, list: it.list, drop: false, at: it.at };
+  const whole = e.season === null || e.season === undefined;
+  const ep = whole ? [...it.seasons].filter(([n]) => n > 0).reduce((sum, [, eps]) => sum + eps.size, 0) : it.seasons.get(e.season)?.size || 0;
+  return { ep, plays: 0, rating: whole ? it.rating : it.seasonRatings.get(e.season) || 0, list: whole ? it.list : it.listSeasons.has(e.season), drop: it.drop, at: it.at };
+}
+
+// Trakt rates from 1 to 10.
+export const traktRating = e => e.score ? Math.min(10, Math.max(1, Math.round(convertScore(e.score, e.scoreFormat, 'POINT_100') / 10))) : 0;
+
+// The same five things, as this title stands here. Trakt has no Rewatching, so while you rewatch, where you are on
+// Trakt stays where it was, and each episode you watch again is sent as one more play.
+export function localView(e, snap) {
+  const rating = traktRating(e), list = e.status === 'PLANNING';
+  if (e.kind === 'movie') {
+    const watched = e.status === 'COMPLETED' || e.progress >= 1 || e.repeat > 0;
+    return { ep: watched ? 1 : 0, plays: watched ? 1 + (e.repeat || 0) : 0, rating, list, drop: false };
+  }
+  const ep = e.status === 'REPEATING' ? snap?.ep ?? (e.total || e.progress) : e.progress;
+  return { ep, plays: 0, rating, list, drop: e.status === 'DROPPED' };
+}
+
+// Takes what changed on Trakt since the last sync into a title here. A field changed both here (and still waiting
+// to be sent) and on Trakt keeps whichever change is newer. The first time a title is matched there is no last sync:
+// then the furthest point and the most plays win (so nothing seen is ever lost), and for the rest the newer side wins.
+// Returns the title, which fields came from Trakt, and whether anything here still has to go to Trakt.
+export function fromTrakt(e, view, snap, { pending = false } = {}) {
+  const mine = localView(e, snap);
+  const first = !snap;
+  const take = [];
+  let push = false;
+  for (const f of FIELDS) {
+    if (first) {
+      if (view[f] === mine[f]) continue;
+      const trakt = f === 'ep' || f === 'plays' ? view[f] > mine[f] : view.at >= (e.updatedAt || 0);
+      if (trakt) take.push(f); else push = true;
+    } else {
+      if (view[f] === snap[f]) continue; // not changed on Trakt
+      if (pending && mine[f] !== snap[f] && (e.editedAt || 0) > view.at) continue; // changed here more recently
+      take.push(f);
+    }
+  }
+  if (!take.length) return { entry: e, take, push };
+  const has = f => take.includes(f);
+  const next = { ...e };
+  if (has('rating')) next.score = view.rating ? convertScore(view.rating, 'POINT_10', e.scoreFormat || 'POINT_10') : 0;
+  if (e.kind === 'movie') {
+    if (has('ep')) {
+      next.progress = view.ep;
+      if (view.ep) next.status = 'COMPLETED';
+      else if (e.status === 'COMPLETED' || e.status === 'REPEATING') next.status = 'PLANNING';
+    }
+    if (has('plays') && view.plays) next.repeat = view.plays - 1;
+  } else if (has('ep') && e.status !== 'REPEATING') next.progress = view.ep;
+  if (has('list') && view.list && !next.progress && next.status !== 'DROPPED') next.status = 'PLANNING';
+  // Trakt drops a whole show, so a season here that you finished stays finished.
+  if (has('drop')) {
+    if (view.drop && next.status !== 'COMPLETED') next.status = 'DROPPED';
+    else if (!view.drop && next.status === 'DROPPED') next.status = next.progress ? 'CURRENT' : 'PLANNING';
+  }
+  const out = applyRules(e, next, today(view.at ? new Date(view.at) : new Date()));
+  out.updatedAt = Math.max(e.updatedAt || 0, view.at || Date.now());
+  return { entry: out, take, push };
+}
+
+// A movie or show that is on Trakt and not here yet. Its details come from TMDB once a key is set (needsDetails).
+export function entryFromTrakt(it, scoreFormat, now = Date.now()) {
+  const base = newEntry({
+    key: `tmdb:${it.kind}:${it.id}`, source: 'tmdb', kind: it.kind, id: it.id, season: null, title: it.title || `${it.kind === 'movie' ? 'Movie' : 'TV'} #${it.id}`,
+    titles: [], year: it.year, format: it.kind === 'movie' ? 'MOVIE' : 'SERIES', total: it.kind === 'movie' ? 1 : null,
+    url: `https://www.themoviedb.org/${it.kind}/${it.id}`, fetchedAt: now, needsDetails: true, scoreFormat,
+    addedAt: it.at || now, updatedAt: 0
+  }, now);
+  const view = traktView(it, base);
+  const { entry } = fromTrakt(base, view, { ...EMPTY });
+  return { ...entry, addedAt: it.at || now, updatedAt: it.at || now, editedAt: null, trakt: { ...view } };
+}
+
+// ---- What to send for one title: the difference between it here and what Trakt had at the last sync ----
+const ids = e => ({ tmdb: e.id });
+const at = when => new Date(when).toISOString();
+// A title never sent before goes with the date you finished it, when there is one; anything else is watched now.
+const firstDate = (e, now) => /^\d{4}-\d{2}-\d{2}$/.test(e.completedAt || '') ? `${e.completedAt}T12:00:00.000Z` : at(now);
+
+function episodes(e, from, to, when) {
+  const out = [];
+  for (let n = from; n <= to; n++) {
+    const place = e.season === null || e.season === undefined ? seasonEpisode(e.seasons, n) : { season: e.season, episode: n };
+    if (!place) return null; // a whole series whose seasons are not known yet: wait until they are
+    out.push({ ...place, watched_at: when });
+  }
+  return out;
+}
+
+// The parts of Trakt's request bodies for one title, and the record of Trakt to keep once they have gone.
+export function traktChanges(e, snap, now = Date.now()) {
+  const was = snap || EMPTY, mine = localView(e, snap);
+  const out = { history: [], unhistory: [], rate: [], unrate: [], list: [], unlist: [], drop: [], undrop: [] };
+  const next = { ...mine };
+  let wait = false;
+  const when = snap ? at(now) : firstDate(e, now);
+  const whole = e.season === null || e.season === undefined;
+  if (e.kind === 'movie') {
+    if (mine.plays > was.plays) for (let i = was.plays; i < mine.plays; i++) out.history.push({ type: 'movie', ids: ids(e), watched_at: when });
+    else if (!mine.plays && was.plays) out.unhistory.push({ type: 'movie', ids: ids(e) });
+  } else {
+    if (mine.ep > was.ep) {
+      const eps = episodes(e, was.ep + 1, mine.ep, when);
+      if (eps) out.history.push(...eps.map(p => ({ type: 'episode', ids: ids(e), ...p })));
+      else { next.ep = was.ep; wait = true; }
+    } else if (mine.ep < was.ep) {
+      const eps = episodes(e, mine.ep + 1, was.ep, null);
+      if (eps) out.unhistory.push(...eps.map(p => ({ type: 'episode', ids: ids(e), season: p.season, episode: p.episode })));
+      else { next.ep = was.ep; wait = true; }
+    }
+    // Episodes watched again while rewatching, and the ones still to go when a rewatch is marked finished.
+    const rep = snap?.rep ?? 0;
+    const upTo = e.status === 'REPEATING' ? e.progress : snap?.rep != null && e.status === 'COMPLETED' ? e.total || e.progress : rep;
+    if (upTo > rep) {
+      const eps = episodes(e, rep + 1, upTo, at(now));
+      if (eps) out.history.push(...eps.map(p => ({ type: 'episode', ids: ids(e), ...p })));
+    }
+    if (e.status === 'REPEATING') next.rep = Math.max(rep, e.progress);
+    if (e.status === 'REPEATING' && e.progress < rep) next.rep = e.progress;
+  }
+  const target = whole ? { type: e.kind === 'movie' ? 'movie' : 'show', ids: ids(e) } : { type: 'season', ids: ids(e), season: e.season };
+  if (mine.rating !== was.rating) (mine.rating ? out.rate : out.unrate).push({ ...target, ...(mine.rating && { rating: mine.rating, rated_at: at(now) }) });
+  if (mine.list !== was.list) (mine.list ? out.list : out.unlist).push(target);
+  if (e.kind === 'tv' && mine.drop !== was.drop) (mine.drop ? out.drop : out.undrop).push({ type: 'show', ids: ids(e) });
+  // `wait`: episodes that cannot be named until TMDB gives the show's seasons; they go on a later try.
+  return { out, next, wait };
+}
+
+// A title removed here leaves Trakt's watchlist and ratings; its watch history on Trakt is kept.
+export function traktRemoval(job) {
+  const out = { history: [], unhistory: [], rate: [], unrate: [], list: [], unlist: [], drop: [], undrop: [] };
+  const whole = job.season === null || job.season === undefined;
+  const target = whole ? { type: job.kind === 'movie' ? 'movie' : 'show', ids: { tmdb: job.id } } : { type: 'season', ids: { tmdb: job.id }, season: job.season };
+  if (job.snap?.rating) out.unrate.push(target);
+  if (job.snap?.list) out.unlist.push(target);
+  return out;
+}
+
+// Many titles' parts, as Trakt's request bodies: { movies: [...], shows: [{ ids, seasons: [{ number, episodes }] }] }.
+export function traktBody(parts) {
+  const movies = [], shows = new Map();
+  const show = p => {
+    const key = `${p.ids.tmdb}`;
+    if (!shows.has(key)) shows.set(key, { ids: p.ids, seasons: new Map(), extra: {} });
+    return shows.get(key);
+  };
+  const extraShows = [];
+  for (const p of parts) {
+    const { type, season, episode, ...rest } = p;
+    if (type === 'movie') movies.push(rest);
+    else if (type === 'show') { const { ids: i, ...more } = rest; Object.keys(more).length ? extraShows.push({ ids: i, ...more }) : show(p).plain = true; }
+    else {
+      const s = show(p);
+      if (!s.seasons.has(season)) s.seasons.set(season, { number: season });
+      const target = s.seasons.get(season);
+      if (type === 'episode') (target.episodes ||= []).push({ number: episode, ...(rest.watched_at && { watched_at: rest.watched_at }) });
+      else Object.assign(target, Object.fromEntries(Object.entries(rest).filter(([k]) => k !== 'ids')));
+    }
+  }
+  const showList = [...extraShows];
+  for (const s of shows.values()) {
+    if (s.plain) showList.push({ ids: s.ids });
+    if (s.seasons.size) showList.push({ ids: s.ids, seasons: [...s.seasons.values()] });
+  }
+  return { ...(movies.length && { movies }), ...(showList.length && { shows: showList }) };
+}
+
+// Which request each part goes to, in the order they are sent.
+export const TRAKT_SENDS = [
+  ['unhistory', '/sync/history/remove'], ['history', '/sync/history'], ['unrate', '/sync/ratings/remove'], ['rate', '/sync/ratings'],
+  ['unlist', '/sync/watchlist/remove'], ['list', '/sync/watchlist'], ['undrop', '/users/hidden/dropped/remove'], ['drop', '/users/hidden/dropped']
+];

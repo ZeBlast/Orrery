@@ -170,7 +170,8 @@ export const EXPIRES_AFTER = 180 * 864e5;
 export const tmdbAge = (e, now = Date.now()) => now - (e.fetchedAt ?? e.addedAt);
 // A show still airing gains episodes and seasons, so one you follow is checked every two days.
 export const AIRING_REFRESH = 2 * 864e5;
-export const needsRefresh = (e, now = Date.now()) => e.source === 'tmdb' && (tmdbAge(e, now) > REFRESH_AFTER ||
+// A title brought in from Trakt has only a name until TMDB fills in its details.
+export const needsRefresh = (e, now = Date.now()) => e.source === 'tmdb' && (e.needsDetails || tmdbAge(e, now) > REFRESH_AFTER ||
   e.kind === 'tv' && e.airing !== false && ['CURRENT', 'REPEATING', 'PLANNING'].includes(e.status) && tmdbAge(e, now) > AIRING_REFRESH);
 
 // What is left is the TMDB ID and what you entered yourself.

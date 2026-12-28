@@ -26,6 +26,14 @@ After the first import, Orrery syncs with AniList by itself when you open or ret
 
 The sign-in lasts a year and stays in this browser; it is left out of backups.
 
+**Sign in with Trakt** (optional) syncs your TV shows and movies with [Trakt](https://trakt.tv) both ways, on the same five-minute check and the Sync button. Watched episodes and movies go into your Trakt history, scores become Trakt ratings (1 to 10), Planning is your Trakt watchlist and Dropped is Trakt's drop. Changes made on Trakt come back here the same way, and shows and movies on Trakt that are not in Orrery yet are added (anime is left out, since it comes from AniList). Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings and keeps its watch history there. **Settings → Trakt** can also send the movies and shows Trakt does not have yet, dated the day you finished them. To set it up once:
+
+1. On trakt.tv, open Settings → Your API Apps → New Application.
+2. Set its Redirect URI to the address you open Orrery at, exactly, and its JavaScript (CORS) origins to that address's start (for example `https://you.github.io`). Settings in Orrery shows both.
+3. In Orrery, open Settings → Trakt, paste the app's Client ID and press **Sign in**.
+
+Orrery signs in with PKCE, so it never needs the app's Client Secret: leave that on Trakt. The sign-in stays in this browser, renews itself each week, and is left out of backups.
+
 **Friends** (with AniList sign-in) shows what the people you follow on AniList watched, read and posted, newest first, like AniList's home page. It only reads: nothing is liked, replied to or posted. Tap a title to add it or open it. Turn the list off in Settings.
 
 **Removed on AniList:** when a signed-in sync finds that a title on your AniList list is gone (removed on the AniList site or in another app), Orrery checks once more, then asks: remove it here too, or keep it in Orrery only. It never adds such a title back to AniList.
@@ -42,7 +50,7 @@ The sign-in lasts a year and stays in this browser; it is left out of backups.
 
 On a phone, add it to your home screen to open it like an app. On iPhone and iPad that app keeps its own library, so add it before importing; there **Back up to a file** opens the share menu, where Save to Files keeps the copy. Orrery needs iOS 17.5 or newer on an iPhone or iPad.
 
-Your library is saved in this browser only. Use **Settings → Back up to a file** to keep a copy or move to another device. Importing again takes AniList's changes, but keeps anything you edited or removed here more recently. Without a sign-in nothing is written back to AniList; with one, your anime and manga changes go back as described above (unless you turn that off).
+Your library is saved in this browser only. Use **Settings → Back up to a file** to keep a copy or move to another device. Importing again takes AniList's changes, but keeps anything you edited or removed here more recently. Without a sign-in nothing is written back to AniList; with one, your anime and manga changes go back as described above (unless you turn that off). The same goes for Trakt and your TV and movies.
 
 Movie and TV details are refreshed from TMDB every five months, because TMDB allows them to be cached for six at most. Backups hold only TMDB numbers and what you entered.
 

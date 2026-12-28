@@ -1,6 +1,6 @@
 // Keeps the app itself openable offline. Data from AniList and TMDB is never cached here.
-const CACHE = 'orrery-shell-v5';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'model.js', 'store.js', 'sky.js', 'icon.svg', 'tmdb.svg',
+const CACHE = 'orrery-shell-v6';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'model.js', 'store.js', 'trakt.js', 'sky.js', 'icon.svg', 'tmdb.svg',
   'manifest.webmanifest', 'fonts/manrope-latin-wght-normal.woff2', 'fonts/cormorant-latin-wght-italic.woff2'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
