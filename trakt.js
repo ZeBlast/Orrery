@@ -159,7 +159,8 @@ export function localView(e, snap) {
 
 // Takes what changed on Trakt since the last sync into a title here. A field changed both here (and still waiting
 // to be sent) and on Trakt keeps whichever change is newer. The first time a title is matched there is no last sync:
-// then the furthest point and the most plays win (so nothing seen is ever lost), and for the rest the newer side wins.
+// then the furthest point and the most plays win (so nothing seen is ever lost), a score beats no score (so a title
+// never scored on one side cannot clear the other's), and for the rest the newer side wins.
 // Returns the title, which fields came from Trakt, and whether anything here still has to go to Trakt.
 export function fromTrakt(e, view, snap, { pending = false } = {}) {
   const mine = localView(e, snap);
@@ -169,7 +170,8 @@ export function fromTrakt(e, view, snap, { pending = false } = {}) {
   for (const f of FIELDS) {
     if (first) {
       if (view[f] === mine[f]) continue;
-      const trakt = f === 'ep' || f === 'plays' ? view[f] > mine[f] : view.at >= (e.updatedAt || 0);
+      const trakt = f === 'ep' || f === 'plays' ? view[f] > mine[f]
+        : f === 'rating' && (!view.rating || !mine.rating) ? !!view.rating : view.at >= (e.updatedAt || 0);
       if (trakt) take.push(f); else push = true;
     } else {
       if (view[f] === snap[f]) continue; // not changed on Trakt
@@ -235,7 +237,8 @@ export function traktChanges(e, snap, now = Date.now()) {
   const out = { history: [], unhistory: [], rate: [], unrate: [], list: [], unlist: [], drop: [], undrop: [] };
   const next = { ...mine };
   let wait = false;
-  const when = snap ? at(now) : firstDate(e, now);
+  // `fresh`: matched with Trakt for the first time, so what catches Trakt up is dated like a title never sent.
+  const when = snap && !snap.fresh ? at(now) : firstDate(e, now);
   const whole = e.season === null || e.season === undefined;
   if (e.kind === 'movie') {
     if (mine.plays > was.plays) for (let i = was.plays; i < mine.plays; i++) out.history.push({ type: 'movie', ids: ids(e), watched_at: when });

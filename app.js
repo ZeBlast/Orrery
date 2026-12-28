@@ -366,7 +366,9 @@ async function pullTrakt() {
     const pending = !!state.traktOutbox[e.key];
     const { entry, take, push } = fromTrakt(e, view, e.trakt, { pending });
     const { at, ...snap } = view;
-    state.entries[e.key] = { ...entry, trakt: { ...snap, rep: e.trakt?.rep, at: Date.now() } };
+    // A first match that leaves Trakt behind sends the rest dated by when you finished, not today.
+    const fresh = e.trakt ? e.trakt.fresh : push || undefined;
+    state.entries[e.key] = { ...entry, trakt: { ...snap, rep: e.trakt?.rep, ...(fresh && { fresh }), at: Date.now() } };
     if (take.length) count.changed++;
     if (push && !pending) queueTrakt(e.key, 'save', state.entries[e.key]);
   }

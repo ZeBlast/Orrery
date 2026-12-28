@@ -183,3 +183,29 @@ test('Sign-in address carries a PKCE challenge and no secret', async () => {
   assert.equal(u.searchParams.get('code_challenge'), digest);
   assert.equal(u.searchParams.get('client_secret'), null);
 });
+
+test('First match: a score beats no score on either side', () => {
+  const view = { ep: 6, plays: 0, rating: 8, list: false, drop: false, at: Date.parse('2025-01-01T00:00:00Z') };
+  // Never scored here but edited recently: Trakt's older 8 still comes in, and nothing clears it on Trakt.
+  const unscored = fromTrakt(tv({ status: 'CURRENT', progress: 6, score: 0, updatedAt: Date.parse('2026-12-27T00:00:00Z') }), view, undefined);
+  assert.deepEqual(unscored.take, ['rating']);
+  assert.equal(unscored.entry.score, 8);
+  assert.equal(unscored.push, false);
+  // Scored here, not on Trakt, and Trakt is newer: the score here stays and goes to Trakt.
+  const scored = fromTrakt(tv({ status: 'CURRENT', progress: 6, score: 7, updatedAt: 1 }), { ...view, rating: 0, at: Date.parse('2026-12-27T00:00:00Z') }, undefined);
+  assert.deepEqual(scored.take, []);
+  assert.equal(scored.push, true);
+  assert.equal(scored.entry.score, 7);
+  // Both scored: the newer one wins.
+  assert.equal(fromTrakt(tv({ progress: 6, status: 'CURRENT', score: 7, updatedAt: 1 }), view, undefined).entry.score, 8);
+  assert.equal(fromTrakt(tv({ progress: 6, status: 'CURRENT', score: 7, updatedAt: Date.parse('2026-12-27T00:00:00Z') }), view, undefined).entry.score, 7);
+});
+
+test('First match: episodes that catch Trakt up carry the finish date', () => {
+  const e = tv({ status: 'COMPLETED', progress: 10, completedAt: '2021-03-04' });
+  const { out } = traktChanges(e, { ep: 8, plays: 0, rating: 0, list: false, drop: false, fresh: true });
+  assert.deepEqual(out.history.map(p => [p.season, p.episode, p.watched_at]), [[2, 4, '2021-03-04T12:00:00.000Z'], [2, 5, '2021-03-04T12:00:00.000Z']]);
+  // After that first send, later episodes are watched now.
+  const later = traktChanges(tv({ status: 'CURRENT', progress: 9, completedAt: '2021-03-04' }), { ep: 8, plays: 0, rating: 0, list: false, drop: false }, Date.parse('2026-12-28T00:00:00Z'));
+  assert.equal(later.out.history[0].watched_at, '2026-12-28T00:00:00.000Z');
+});
