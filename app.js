@@ -1955,6 +1955,12 @@ document.onkeydown = e => {
   if (e.key === '/') { e.preventDefault(); $('query').focus(); }
   if (e.key === 'n' || e.key === 'N') { e.preventDefault(); addDialog(''); }
 };
+// Zooming is off. Android follows the viewport line in index.html and the touch-action rules in style.css; Safari on
+// iPhone and iPad ignores both for pinches, so its pinch gesture is cancelled here, as is a trackpad pinch on a computer
+// (which browsers send as a wheel with Ctrl held). Ctrl and + or − on a keyboard still zoom.
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(type, e => { e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', e => { if (e.touches.length > 1 && e.cancelable) e.preventDefault(); }, { passive: false });
+addEventListener('wheel', e => { if (e.ctrlKey && e.cancelable) e.preventDefault(); }, { passive: false });
 const tick = () => refreshTmdb().then(() => sync()).then(refreshAnime);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 // While Orrery stays open, it checks once a minute whether five minutes have passed.

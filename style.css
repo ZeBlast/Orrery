@@ -18,7 +18,8 @@
 :root[data-theme=auto] { color-scheme:light dark; }
 * { box-sizing:border-box; margin:0; padding:0; }
 [hidden] { display:none !important; }
-html { background:var(--bg); }
+/* Pinch and double-tap zoom are off: scrolling only. */
+html { background:var(--bg); touch-action:pan-x pan-y; }
 body { font:500 14px/1.35 Manrope, system-ui, sans-serif; color:var(--text); min-height:100dvh; display:flex; flex-direction:column; }
 body::before { content:''; position:fixed; inset:0; z-index:-2; pointer-events:none; background:radial-gradient(60% 50% at 85% 8%, var(--nebula-a), transparent), radial-gradient(70% 60% at 0% 100%, var(--nebula-b), transparent); }
 #sky { position:fixed; top:0; left:0; width:100%; z-index:-1; pointer-events:none; color:var(--text); }
@@ -182,7 +183,7 @@ main > section { position:relative; overflow-x:clip; }
 .sort-pick .icon path { fill:none; }
 /* The new-episode count sits on the poster, so a card with one lines up with the rest. */
 .badge { position:absolute; left:6px; top:6px; padding:1px 8px; border-radius:99px; background:var(--accent); color:var(--on-accent); font-size:11.5px; font-weight:800; box-shadow:0 0 10px color-mix(in srgb, var(--accent) 60%, transparent); }
-.rows .badge { left:2px; top:2px; right:2px; padding:0; text-align:center; font-size:10px; }
+.rows .badge { left:2px; top:2px; right:2px; padding:0; text-align:center; font-size:11px; }
 /* Small grid: three across on a phone, just the poster, title and progress. */
 .grid.compact { grid-template-columns:repeat(auto-fill,minmax(118px,1fr)); }
 .compact .meta, .compact .genres, .compact .status, .compact .next { display:none; }
@@ -221,8 +222,8 @@ main > section { position:relative; overflow-x:clip; }
 #filterCount { position:absolute; top:-5px; right:-5px; min-width:18px; height:18px; padding:0 5px; border-radius:99px; background:var(--gold); color:var(--on-accent); font-size:11px; line-height:18px; }
 .filter-selects { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 /* Swipes: the page still scrolls up and down; side-to-side moves are left to Orrery. */
-header, main { touch-action:pan-y pinch-zoom; }
-#lists { position:relative; touch-action:auto; }
+header, main { touch-action:pan-y; }
+#lists { position:relative; touch-action:pan-x pan-y; }
 /* Arrows at the ends of the list row, shown only when there are more lists that way. */
 .list-wrap { position:relative; }
 .list-more { display:none; }
@@ -321,7 +322,7 @@ code { overflow-wrap:anywhere; }
 .facts dl { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); grid-auto-flow:row dense; gap:4px 10px; }
 .facts dl div { min-width:0; display:flex; flex-direction:column; }
 .facts dl .span { grid-column:span 2; }
-.facts dt { font-size:10px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); line-height:1.3; }
+.facts dt { font-size:11px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); line-height:1.3; }
 /* Every detail shows in full: a long one wraps onto another line rather than being cut off. */
 .facts dd { font-size:13px; line-height:1.35; overflow-wrap:anywhere; }
 .facts a { font-size:13px; }
@@ -427,7 +428,7 @@ dialog.has-banner .head h2, dialog.has-banner .facts { text-shadow:0 1px 8px col
 #toast span { min-width:0; overflow-wrap:anywhere; }
 #toast button { flex:none; }
 
-button, summary, label { touch-action:manipulation; }
+button, summary, label { touch-action:pan-x pan-y; }
 /* The phone's own tap highlight is turned off everywhere: on a whole card it flashed over the window the tap opened.
    Orrery shows its own pressed look instead, under any window. Keyboard focus still shows its ring. */
 html { -webkit-tap-highlight-color:transparent; }
@@ -555,7 +556,7 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
 .similar-item img, .similar-item .nocover { width:96px; height:144px; object-fit:cover; border-radius:8px; display:block; border:1px solid var(--line); }
 .similar-item .nocover { display:grid; place-items:center; padding:4px; font-size:11px; background:var(--raised); }
 .similar-title { font-size:12px; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.similar-item .mine { position:absolute; left:4px; top:4px; right:4px; padding:1px 6px; border-radius:99px; background:var(--accent); color:var(--on-accent); font-size:10.5px; text-align:center; }
+.similar-item .mine { position:absolute; left:4px; top:4px; right:4px; padding:1px 6px; border-radius:99px; background:var(--accent); color:var(--on-accent); font-size:11px; text-align:center; }
 .gone-list .row { gap:6px; }
 .browse { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px; font-size:13px; }
 .browse button { padding:2px 12px; font-size:12.5px; }
