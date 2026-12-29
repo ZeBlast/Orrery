@@ -2,7 +2,7 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
-import { traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
+import { traktClientIdFrom, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
   traktChanges, traktRemoval, traktBody, TRAKT_SENDS } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
@@ -1538,8 +1538,9 @@ function traktSection(here) {
       h('code', {}, here), ' and JavaScript (CORS) origins to ', h('code', {}, location.origin), ', and save. Copy its Client ID here. The Client ID is not secret; Orrery never needs the Client Secret, so leave that on Trakt. Then press Sign in and approve Orrery on Trakt.'),
     h('div', { className: 'row' }, clientId,
       h('button', { className: 'primary', onclick: () => {
-        const id = clientId.value.trim();
-        if (!/^[0-9a-f]{20,}$/i.test(id)) return toast('Paste the Client ID of your Trakt app first.');
+        const id = traktClientIdFrom(clientId.value);
+        if (!id) return toast(clientId.value.trim() ? 'That does not look like a Trakt Client ID. Copy the Client ID (not the Client Secret) from your app on trakt.tv.' : 'Paste the Client ID of your Trakt app first.');
+        clientId.value = id;
         state.traktClientId = id;
         persist().then(() => traktSignIn(id)).catch(error => toast(`Could not start the Trakt sign-in: ${error.message}`));
       } }, 'Sign in')));

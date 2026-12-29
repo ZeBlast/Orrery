@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newEntry } from '../model.js';
-import { traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY } from '../trakt.js';
+import { traktClientIdFrom, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY } from '../trakt.js';
 
 const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
 const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
@@ -208,4 +208,16 @@ test('First match: episodes that catch Trakt up carry the finish date', () => {
   // After that first send, later episodes are watched now.
   const later = traktChanges(tv({ status: 'CURRENT', progress: 9, completedAt: '2021-03-04' }), { ep: 8, plays: 0, rating: 0, list: false, drop: false }, Date.parse('2026-12-28T00:00:00Z'));
   assert.equal(later.out.history[0].watched_at, '2026-12-28T00:00:00.000Z');
+});
+
+test('A pasted Client ID is cleaned up', () => {
+  const hex = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
+  assert.equal(traktClientIdFrom(hex), hex);
+  assert.equal(traktClientIdFrom(` ${hex}\n`), hex);
+  assert.equal(traktClientIdFrom(`Client ID: ${hex}`), hex);
+  assert.equal(traktClientIdFrom(`\u200b${hex.slice(0, 32)}\u00a0${hex.slice(32)}`), hex);
+  assert.equal(traktClientIdFrom('Ab-12_cdEFgh34ijKL56'), 'Ab-12_cdEFgh34ijKL56', 'a newer ID format is taken too');
+  assert.equal(traktClientIdFrom(''), '');
+  assert.equal(traktClientIdFrom('Orrery'), '');
+  assert.equal(traktClientIdFrom('https://trakt.tv/oauth/applications/123'), '');
 });

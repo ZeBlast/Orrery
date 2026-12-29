@@ -9,6 +9,12 @@ const AUTH = 'https://auth.trakt.tv';
 const base64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const random = n => base64url(crypto.getRandomValues(new Uint8Array(n)));
 
+// A Client ID as pasted: copies from a phone can carry spaces, line breaks, invisible characters or the label beside it.
+export function traktClientIdFrom(text) {
+  const id = String(text || '').replace(/[\s\u200b-\u200d\u2060\ufeff\u00a0]/g, '').replace(/^(trakt)?client_?id[:=]?/i, '');
+  return /^[A-Za-z0-9_-]{16,}$/.test(id) ? id : '';
+}
+
 export async function traktSignInUrl(clientId, redirect) {
   const verifier = random(48), state = random(16);
   const challenge = base64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
