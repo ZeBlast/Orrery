@@ -137,6 +137,13 @@ test('airing anime and what is up next', () => {
   const e = newEntry({ ...mediaFromAniList(m), key: 'anilist:5', status: 'CURRENT', progress: 3 });
   assert.equal(behind(e), 2);
   assert.equal(behind({ ...e, status: 'PAUSED' }), 0);
+  // A finished show has episodes left, not new ones.
+  assert.equal(behind({ ...e, airing: false, aired: 12 }), 0);
+  // A whole series counts new episodes only once you have reached the season that is airing.
+  const show = { status: 'CURRENT', airing: true, aired: 14, seasons: [{ number: 1, count: 10 }, { number: 2, count: 8 }] };
+  assert.equal(behind({ ...show, progress: 3 }), 0);
+  assert.equal(behind({ ...show, progress: 10 }), 4);
+  assert.equal(behind({ ...show, progress: 12 }), 2);
   const later = newEntry({ key: 'b', title: 'B', kind: 'tv', status: 'PLANNING', next: { episode: 1, date: '2099-01-01' } });
   const done = newEntry({ key: 'c', title: 'C', kind: 'anime', status: 'COMPLETED', aired: 12, progress: 12 });
   assert.equal(isUpNext(done), false);

@@ -254,8 +254,17 @@ export function mergeImport(entries, deleted, incoming, overwrite = false) {
 
 // When the next episode airs, as a time; a TMDB date counts from the start of that day.
 export const nextAt = e => !e.next ? null : e.next.at ?? (e.next.date ? new Date(`${e.next.date}T00:00`).getTime() : null);
-// Episodes out that you have not seen yet, for anything you are watching.
-export const behind = e => ['CURRENT', 'REPEATING'].includes(e.status) && e.aired > e.progress ? e.aired - e.progress : 0;
+// New episodes out that you have not seen yet, for a title you are watching while it is still airing. A show that
+// has finished airing has no new episodes, only ones left; and on a whole series, episodes only count as new once
+// you have reached the season that is airing, so catching up on old seasons is not "40 new".
+export function behind(e) {
+  if (!['CURRENT', 'REPEATING'].includes(e.status) || !e.airing || !(e.aired > e.progress)) return 0;
+  if (e.seasons?.length) {
+    const at = seasonEpisode(e.seasons, e.aired);
+    if (at && e.progress < absoluteEpisode(e.seasons, at.season, 1) - 1) return 0;
+  }
+  return e.aired - e.progress;
+}
 const FOLLOWING = ['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'];
 export const isUpNext = (e, now = Date.now()) => FOLLOWING.includes(e.status) && !e.hidden && (behind(e) > 0 || nextAt(e) > now - 864e5);
 
