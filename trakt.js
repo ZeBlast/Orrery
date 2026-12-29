@@ -277,13 +277,15 @@ export function traktChanges(e, snap, now = Date.now()) {
   return { out, next, wait };
 }
 
-// A title removed here leaves Trakt's watchlist and ratings; its watch history on Trakt is kept.
+// A title removed here leaves Trakt's watchlist and ratings. Its watch history on Trakt goes only when you chose that
+// in the removal window (job.history); a season removed here clears only that season's history.
 export function traktRemoval(job) {
   const out = { history: [], unhistory: [], rate: [], unrate: [], list: [], unlist: [], drop: [], undrop: [] };
   const whole = job.season === null || job.season === undefined;
   const target = whole ? { type: job.kind === 'movie' ? 'movie' : 'show', ids: { tmdb: job.id } } : { type: 'season', ids: { tmdb: job.id }, season: job.season };
   if (job.snap?.rating) out.unrate.push(target);
   if (job.snap?.list) out.unlist.push(target);
+  if (job.history === true) out.unhistory.push(target);
   return out;
 }
 

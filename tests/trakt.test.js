@@ -221,3 +221,12 @@ test('A pasted Client ID is cleaned up', () => {
   assert.equal(traktClientIdFrom('Orrery'), '');
   assert.equal(traktClientIdFrom('https://trakt.tv/oauth/applications/123'), '');
 });
+
+test('Removing clears Trakt history only when chosen', () => {
+  const show = { kind: 'tv', id: 1, season: null, snap: { ep: 5, plays: 0, rating: 0, list: false } };
+  assert.deepEqual(traktRemoval(show).unhistory, []);
+  assert.deepEqual(traktRemoval({ ...show, history: 'yes' }).unhistory, [], 'only a real yes from the window counts');
+  assert.deepEqual(traktBody(traktRemoval({ ...show, history: true }).unhistory), { shows: [{ ids: { tmdb: 1 } }] });
+  assert.deepEqual(traktBody(traktRemoval({ ...show, season: 2, history: true }).unhistory), { shows: [{ ids: { tmdb: 1 }, seasons: [{ number: 2 }] }] });
+  assert.deepEqual(traktBody(traktRemoval({ kind: 'movie', id: 7, season: null, snap: { ep: 1, plays: 2 }, history: true }).unhistory), { movies: [{ ids: { tmdb: 7 } }] });
+});

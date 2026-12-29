@@ -184,14 +184,37 @@ function quickMenu(key) {
       h('button', { className: 'danger', onclick: () => { closeDialog(); remove(key); } }, 'Remove')));
 }
 
-function remove(key) {
+// A movie or show you watched on Trakt asks first whether its Trakt watch history goes too, since Trakt cannot bring
+// history back. Undoing an add (ask: false) removes it straight away.
+function remove(key, { ask = true } = {}) {
+  const e = state.entries[key];
+  if (!e) return;
+  const watched = traktOn() && state.traktPush && e.source === 'tmdb' && e.trakt && (e.trakt.ep || e.trakt.plays);
+  if (ask && watched) return removeDialog(key);
+  removeNow(key, false);
+}
+
+function removeDialog(key) {
+  const e = state.entries[key];
+  const what = e.kind === 'movie' ? 'this movie' : e.season !== null && e.season !== undefined ? `season ${e.season}` : 'every episode of this show';
+  sheet(`Remove ${e.title}?`,
+    h('p', { className: 'muted' }, `It is in your Trakt watch history. Clearing that history deletes your Trakt plays of ${what}, and Trakt cannot bring them back.`),
+    h('div', { className: 'row wrap sheet-actions' },
+      h('button', { className: 'danger', onclick: () => { closeDialog(); removeNow(key, true); } }, 'Remove and clear Trakt history'),
+      h('button', { onclick: () => { closeDialog(); removeNow(key, false); } }, 'Remove, keep Trakt history'),
+      h('button', { onclick: closeDialog }, 'Cancel')));
+}
+
+function removeNow(key, history) {
   const before = state.entries[key];
   delete state.entries[key];
   state.deleted[key] = Date.now();
-  queue(key, 'delete', { entry: before });
+  queue(key, 'delete', { entry: before, history });
   persist();
   render();
+  // The removal waits ten seconds before it goes, so Undo stops it, history included.
   toast(signedIn() && state.pushChanges && before.source === 'anilist' ? `Removed ${before.title} here and from AniList`
+    : history ? `Removed ${before.title} here and its watch history from Trakt`
     : traktOn() && before.trakt && (before.trakt.list || before.trakt.rating) ? `Removed ${before.title} here and from your Trakt watchlist and ratings` : `Removed ${before.title}`,
     [['Undo', () => put(before)]]);
 }
@@ -209,9 +232,9 @@ function add(media, patch = {}, keep) {
 // A removal waits out its Undo first. Nothing goes without a sign-in, and only anime and manga from AniList go.
 const signedIn = () => !!state.anilistToken;
 let flushing = false, flushTimer;
-function queue(key, op, { entry, fav = false } = {}) {
+function queue(key, op, { entry, fav = false, history = false } = {}) {
   const e = op === 'delete' ? entry : state.entries[key];
-  if (e?.source === 'tmdb') return queueTrakt(key, op, e);
+  if (e?.source === 'tmdb') return queueTrakt(key, op, e, history);
   // A title removed on AniList is never sent back, or it would quietly reappear there.
   if (!signedIn() || !state.pushChanges || e?.source !== 'anilist' || e.goneFromAniList) return;
   state.outbox[key] = op === 'delete' ? { op, kind: e.kind, mediaId: e.id, listId: e.listId || null, at: Date.now() }
@@ -282,12 +305,13 @@ async function finishSignIn() {
 const traktOn = () => !!state.traktToken?.access;
 const traktRedirect = () => location.origin + location.pathname;
 let traktFlushing = false, traktTimer;
-function queueTrakt(key, op, e) {
+function queueTrakt(key, op, e, history = false) {
   if (!traktOn() || !state.traktPush) return;
   // A removal takes the title off Trakt's watchlist and ratings; what you watched stays in your Trakt history.
   if (op === 'delete') {
-    if (!e.trakt || !(e.trakt.list || e.trakt.rating)) { delete state.traktOutbox[key]; return; }
-    state.traktOutbox[key] = { op, kind: e.kind, id: e.id, season: e.season ?? null, snap: e.trakt, at: Date.now() };
+    if (!e.trakt || !(e.trakt.list || e.trakt.rating || history)) { delete state.traktOutbox[key]; return; }
+    // Watch history goes only when you chose it in the removal window.
+    state.traktOutbox[key] = { op, kind: e.kind, id: e.id, season: e.season ?? null, snap: e.trakt, history: history === true, at: Date.now() };
   } else state.traktOutbox[key] = { op };
   clearTimeout(traktTimer);
   traktTimer = setTimeout(() => flushTrakt(), op === 'delete' ? 10e3 : 2e3);
@@ -1191,7 +1215,7 @@ function editor(key, back, draft) {
     const cleared = ['startedAt', 'completedAt'].filter(f => !form.elements[f].value);
     if (draft) add(draft, patch, cleared); else change(key, patch, cleared);
     if (back) back(); else closeDialog();
-    if (draft) toast(`Added ${e.title}`, [['Undo', () => remove(e.key)]]);
+    if (draft) toast(`Added ${e.title}`, [['Undo', () => remove(e.key, { ask: false })]]);
   } },
     statusPicker(e),
     // The counts in one group (score, episodes, rewatches) and the dates with Private in another: side by side
@@ -1479,7 +1503,7 @@ async function seasonDialog(shift = 0) {
         : h('button', { className: 'primary', 'aria-label': `Add ${media.title} to Planning`, onclick: () => {
           const added = add(media, { status: 'PLANNING' });
           fill();
-          toast(`Added ${media.title} to Planning`, [['Undo', () => { remove(added.key); fill(); }]]);
+          toast(`Added ${media.title} to Planning`, [['Undo', () => { remove(added.key, { ask: false }); fill(); }]]);
         } }, 'Plan'));
     };
     fill();
@@ -1526,7 +1550,7 @@ function traktSection(here) {
     const sending = h('div', { className: 'wide', onchange: event => { state.traktPush = event.target.checked; persist(); } },
       check('traktPush', 'Send my TV and movie changes to Trakt', state.traktPush));
     return h('div', {}, line, sending,
-      h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings and keeps your watch history there. Anime on Trakt is left out, since anime comes from AniList.'),
+      h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
       h('div', { className: 'row wrap' },
         h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = 'Synced.'; } }, 'Sync now'),
         unsent > 0 && h('button', { onclick: sendAllToTrakt }, `Send ${unsent} title${unsent === 1 ? '' : 's'} Trakt does not have`),
