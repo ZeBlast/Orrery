@@ -415,11 +415,12 @@ async function flushTrakt({ quiet = false } = {}) {
 
 // Reads your Trakt account and takes in what changed there since the last sync. Titles on Trakt that are not here
 // are added, except anime, which comes from AniList. Returns how many titles were added and changed.
-async function pullTrakt() {
+async function pullTrakt({ full = false } = {}) {
   const activity = await traktCall('GET', '/sync/last_activities');
   const mark = JSON.stringify(activity?.all ?? activity);
-  // Trakt says when anything in your account last changed, so an unchanged account needs no full read.
-  if (mark === state.traktActivity && state.traktLastSync) { state.traktLastSync = Date.now(); return { added: 0, changed: 0 }; }
+  // Trakt says when anything in your account last changed, so an unchanged account needs no full read by itself.
+  // Sync now always reads everything, so a device that missed something catches up.
+  if (!full && mark === state.traktActivity && state.traktLastSync) { state.traktLastSync = Date.now(); return { added: 0, changed: 0 }; }
   const items = traktLibrary(await readTrakt(path => traktCall('GET', path)));
   const count = { added: 0, changed: 0 };
   const matched = new Set();
@@ -441,16 +442,21 @@ async function pullTrakt() {
     if (take.length) count.changed++;
     if (push && !pending) queueTrakt(e.key, 'save', state.entries[e.key]);
   }
+  // What this read found, kept for Settings, so a title missing on one device can be explained there.
+  const report = { at: Date.now(), shows: 0, movies: 0, added: 0, anime: 0, removedHere: 0, here: matched.size };
+  for (const it of items.values()) if (it.plays || it.seasons.size || it.list || it.drop) report[it.kind === 'movie' ? 'movies' : 'shows']++;
   for (const [id, it] of items) {
-    if (matched.has(id) || it.anime) continue;
-    const key = `tmdb:${it.kind}:${it.id}`;
+    if (matched.has(id)) continue;
     // Only what you watched, have on your watchlist or dropped; a rating alone does not add a title.
     if (!it.plays && !it.seasons.size && !it.list && !it.drop) continue;
-    if (state.deleted[key] >= it.at) continue;
+    if (it.anime) { report.anime++; continue; }
+    const key = `tmdb:${it.kind}:${it.id}`;
+    if (state.deleted[key] >= it.at) { report.removedHere++; continue; }
     state.entries[key] = entryFromTrakt(it, state.scoreFormat);
     count.added++;
   }
-  Object.assign(state, { traktActivity: mark, traktLastSync: Date.now() });
+  report.added = count.added;
+  Object.assign(state, { traktActivity: mark, traktLastSync: Date.now(), traktLastPull: report, traktLastError: null });
   if (count.added) refreshTmdb();
   return count;
 }
@@ -1585,11 +1591,16 @@ async function seasonDialog(shift = 0) {
 // Signing in to Trakt needs a Trakt app of your own, whose redirect address and JavaScript (CORS) origin are this page's.
 function traktSection(here) {
   const waiting = Object.keys(state.traktOutbox).length;
-  const line = h('p', { className: 'muted' }, traktOn()
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const lineText = () => traktOn()
     ? `Signed in${state.traktUser ? ` as ${state.traktUser}` : ''}. TV and movies sync both ways${state.traktPush ? '' : ' (sending is off, so changes here stay here)'}. `
-      + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to Trakt.` : '')
-      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): Trakt added ${state.traktLastSend.episodes} episode${state.traktLastSend.episodes === 1 ? '' : 's'} and ${state.traktLastSend.movies} movie${state.traktLastSend.movies === 1 ? '' : 's'}${state.traktLastSend.missing ? `, and could not find ${state.traktLastSend.missing} title${state.traktLastSend.missing === 1 ? '' : 's'}` : ''}.` : '')
-    : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.');
+      + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (Object.keys(state.traktOutbox).length ? ` ${plural(Object.keys(state.traktOutbox).length, 'change')} waiting to go to Trakt.` : '')
+      + (state.traktLastPull ? ` Last full read (${ago(state.traktLastPull.at)}): Trakt has ${plural(state.traktLastPull.shows, 'show')} and ${plural(state.traktLastPull.movies, 'movie')}; ${state.traktLastPull.here} already here, ${state.traktLastPull.added} added`
+        + (state.traktLastPull.anime ? `, ${state.traktLastPull.anime} left out as anime` : '') + (state.traktLastPull.removedHere ? `, ${state.traktLastPull.removedHere} left out because you removed them here` : '') + '.' : '')
+      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): Trakt added ${plural(state.traktLastSend.episodes, 'episode')} and ${plural(state.traktLastSend.movies, 'movie')}${state.traktLastSend.missing ? `, and could not find ${plural(state.traktLastSend.missing, 'title')}` : ''}.` : '')
+      + (state.traktLastError ? ` The last sync failed (${ago(state.traktLastError.at)}): ${state.traktLastError.message}` : '')
+    : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.';
+  const line = h('p', { className: 'muted' }, lineText());
   // A limit Trakt reported, until that part goes through: a free account holds 250 titles on its watchlist.
   const limit = traktOn() && state.traktLimit?.groups?.length > 0 && h('p', { className: 'danger' },
     `Trakt is turning down changes to your ${state.traktLimit.groups.map(g => TRAKT_GROUP_WORDS[g]).join(' and ')} because your Trakt account is at one of its limits (first seen ${ago(state.traktLimit.at)}). `
@@ -1602,7 +1613,7 @@ function traktSection(here) {
     return h('div', {}, line, limit, sending,
       h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
       h('div', { className: 'row wrap' },
-        h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = 'Synced.'; } }, 'Sync now'),
+        h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = lineText(); } }, 'Sync now'),
         unsent > 0 && h('button', { onclick: sendAllToTrakt }, `Send ${unsent} title${unsent === 1 ? '' : 's'} Trakt does not have`),
         h('button', { onclick: () => { traktSignOut('Signed out of Trakt.', true); closeDialog(); } }, 'Sign out')));
   }
@@ -1856,12 +1867,15 @@ async function sync({ manual = false } = {}) {
   if (traktOn()) {
     try {
       const sent = await flushTrakt({ quiet: !manual });
-      const count = await pullTrakt();
+      const count = await pullTrakt({ full: manual });
       await persist();
       render();
       if (count.added || count.changed) toast(`Synced with Trakt: ${count.added} new, ${count.changed} changed`);
       else if (manual && sent && !ani) toast('Up to date with Trakt');
     } catch (error) {
+      // A sync that fails by itself stays quiet, so its reason is kept for Settings.
+      state.traktLastError = { at: Date.now(), message: error.message };
+      persist();
       if (error.signedOut) traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.');
       else if (manual) toast(`Trakt: ${error.message}`);
     }
