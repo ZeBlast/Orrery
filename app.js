@@ -3,7 +3,7 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
 import { traktClientIdFrom, traktNotFound, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
-  traktChanges, traktRemoval, traktBody, TRAKT_SENDS } from './trakt.js';
+  traktChanges, traktRemoval, traktBody, TRAKT_SENDS, traktGroup, traktGroupsOf, traktLanded } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
 
@@ -12,6 +12,8 @@ const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], ad
   anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
   // Trakt, for TV and movies: the app ID, the sign-in, and changes waiting to go.
   traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
+  // New-episode alerts, and from when they count.
+  episodeAlerts: false, episodeAlertsSince: 0,
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
   showLists: [],
   // Swiping pages between lists unless swipe actions on titles are turned on.
@@ -305,6 +307,7 @@ async function finishSignIn() {
 const traktOn = () => !!state.traktToken?.access;
 const traktRedirect = () => location.origin + location.pathname;
 let traktFlushing = false, traktTimer;
+const TRAKT_GROUP_WORDS = { history: 'watch history', rating: 'ratings', list: 'watchlist', drop: 'dropped shows' };
 function queueTrakt(key, op, e, history = false) {
   if (!traktOn() || !state.traktPush) return;
   // A removal takes the title off Trakt's watchlist and ratings; what you watched stays in your Trakt history.
@@ -342,39 +345,66 @@ async function flushTrakt({ quiet = false } = {}) {
     else if (e?.source === 'tmdb') ({ out, next, wait } = traktChanges(e, e.trakt));
     else { delete state.traktOutbox[key]; continue; }
     for (const k in out) parts[k].push(...out[k]);
-    jobs.push({ key, job, next, wait });
+    jobs.push({ key, job, next, wait, groups: traktGroupsOf(out) });
   }
   let ok = true;
+  // Each group (watch history, ratings, watchlist, dropped) goes on its own. One Trakt turns down, for example a
+  // watchlist at a free account's limit, is tried again on the next sync, while the others still go and are kept as
+  // sent. Without a connection, or without a sign-in, nothing more is tried this time.
+  const failed = new Map();
+  let stop = null;
   try {
     let first = true;
     const answers = [], sent = { episodes: 0, movies: 0 };
     for (const [part, path] of TRAKT_SENDS) {
-      if (!parts[part].length) continue;
+      const group = traktGroup(part);
+      if (!parts[part].length || failed.has(group)) continue;
+      if (stop) { failed.set(group, stop); continue; }
       // Trakt takes about one change a second.
       if (!first) await new Promise(r => setTimeout(r, 1100));
       first = false;
-      const answer = await traktCall('POST', path, traktBody(parts[part]));
-      answers.push(answer);
-      if (part === 'history') { sent.episodes += answer?.added?.episodes || 0; sent.movies += answer?.added?.movies || 0; }
+      try {
+        const answer = await traktCall('POST', path, traktBody(parts[part]));
+        answers.push(answer);
+        if (part === 'history') { sent.episodes += answer?.added?.episodes || 0; sent.movies += answer?.added?.movies || 0; }
+      } catch (error) {
+        failed.set(group, error);
+        if (error.signedOut || !error.status) stop = error;
+      }
     }
     // A title Trakt could not find keeps its old record, so nothing here is changed to match a send that went nowhere.
     const missing = traktNotFound(answers);
+    const gaveUp = new Set(failed.keys());
     let lost = 0;
-    for (const { key, job, next, wait } of jobs) {
+    for (const { key, job, next, wait, groups } of jobs) {
       const e = state.entries[key];
       const gone = e && missing.has(`${e.kind}:${e.id}`);
+      const stuck = [...groups].some(g => gaveUp.has(g));
       if (gone) { lost++; state.entries[key] = { ...e, traktNotFound: Date.now() }; }
-      else if (next && e) { const { traktNotFound: _, ...rest } = e; state.entries[key] = { ...rest, trakt: { ...next, at: Date.now() } }; }
+      // The record keeps what reached Trakt, and only that, so the next send repeats only what failed.
+      else if (next && e) { const { traktNotFound: _, ...rest } = e; state.entries[key] = { ...rest, trakt: { ...traktLanded(e.trakt, next, gaveUp), at: Date.now() } }; }
       // A whole series waits for its seasons; TMDB is asked for them so its episodes can go on the next try.
       if (wait && e && !e.seasons && !gone) state.entries[key] = { ...state.entries[key], needsDetails: true };
-      if (state.traktOutbox[key] === job && (!wait || gone)) delete state.traktOutbox[key];
+      if (state.traktOutbox[key] === job && (!wait || gone) && !stuck) delete state.traktOutbox[key];
     }
-    if (parts.history.length) state.traktLastSend = { at: Date.now(), episodes: sent.episodes, movies: sent.movies, missing: lost };
+    if (parts.history.length && !gaveUp.has('history')) state.traktLastSend = { at: Date.now(), episodes: sent.episodes, movies: sent.movies, missing: lost };
+    // A limit Trakt reported stays in Settings until that group goes through.
+    const limited = [...failed].filter(([, error]) => error.status === 420).map(([g]) => g);
+    const newLimit = limited.filter(g => !(state.traktLimit?.groups || []).includes(g));
+    const cleared = Object.keys(parts).filter(p => parts[p].length && !gaveUp.has(traktGroup(p))).map(traktGroup);
+    const still = (state.traktLimit?.groups || []).filter(g => !cleared.includes(g));
+    state.traktLimit = limited.length || still.length ? { at: limited.length ? Date.now() : state.traktLimit.at, groups: [...new Set([...still, ...limited])] } : null;
     if (jobs.some(j => j.wait)) refreshTmdb();
     if (lost && !quiet) toast(`Trakt could not find ${lost} title${lost === 1 ? '' : 's'} by TMDB number, so ${lost === 1 ? 'it was' : 'they were'} not changed on Trakt.`);
+    if (stop?.signedOut) { traktFlushing = false; await persist(); traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.'); return false; }
+    if (failed.size) {
+      ok = false;
+      const error = stop || [...failed.values()][0];
+      if (newLimit.length && !stop) toast(`Trakt turned down changes to your ${limited.map(g => TRAKT_GROUP_WORDS[g]).join(' and ')}: ${error.message} Everything else went through.`);
+      else if (!quiet) toast(`Could not send ${stop ? 'changes' : `changes to your ${[...failed.keys()].map(g => TRAKT_GROUP_WORDS[g]).join(' and ')}`} to Trakt: ${error.message} Orrery will try again.`);
+    }
   } catch (error) {
     ok = false;
-    if (error.signedOut) { traktFlushing = false; traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.'); return false; }
     if (!quiet) toast(`Could not send changes to Trakt: ${error.message} Orrery will try again.`);
   }
   traktFlushing = false;
@@ -1560,12 +1590,16 @@ function traktSection(here) {
       + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to Trakt.` : '')
       + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): Trakt added ${state.traktLastSend.episodes} episode${state.traktLastSend.episodes === 1 ? '' : 's'} and ${state.traktLastSend.movies} movie${state.traktLastSend.movies === 1 ? '' : 's'}${state.traktLastSend.missing ? `, and could not find ${state.traktLastSend.missing} title${state.traktLastSend.missing === 1 ? '' : 's'}` : ''}.` : '')
     : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.');
+  // A limit Trakt reported, until that part goes through: a free account holds 250 titles on its watchlist.
+  const limit = traktOn() && state.traktLimit?.groups?.length > 0 && h('p', { className: 'danger' },
+    `Trakt is turning down changes to your ${state.traktLimit.groups.map(g => TRAKT_GROUP_WORDS[g]).join(' and ')} because your Trakt account is at one of its limits (first seen ${ago(state.traktLimit.at)}). `
+    + 'A free account’s watchlist holds 250 titles. Orrery keeps trying, and everything else still syncs.');
   if (traktOn()) {
     const unsent = unsentToTrakt().length;
     // Outside the settings form, so it saves by itself.
     const sending = h('div', { className: 'wide', onchange: event => { state.traktPush = event.target.checked; persist(); } },
       check('traktPush', 'Send my TV and movie changes to Trakt', state.traktPush));
-    return h('div', {}, line, sending,
+    return h('div', {}, line, limit, sending,
       h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
       h('div', { className: 'row wrap' },
         h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = 'Synced.'; } }, 'Sync now'),
@@ -1684,6 +1718,8 @@ function settings() {
     h('div', { className: 'row wrap' }, h('button', { onclick: listsDialog }, state.customLists.length ? 'New list or edit lists' : 'New list')),
     h('h3', {}, 'On your phone'),
     h('p', { className: 'muted' }, 'Add Orrery to your home screen to open it like an app: in Safari use Share → Add to Home Screen, in Chrome use the menu → Add to Home screen. On iPhone and iPad the home screen app keeps its own library, separate from Safari, so add it before you import, or back up and restore. Safari may also erase a website’s data if you do not visit for a while.'),
+    h('h3', {}, 'New-episode alerts'),
+    alertsSection(),
     h('h3', {}, 'Backup'),
     h('p', { className: 'muted' }, 'Your library lives only in this browser. Back it up to keep a copy or move it to another device.'),
     h('div', { className: 'row wrap' },
@@ -1704,6 +1740,56 @@ function settings() {
         render();
         closeDialog();
       } }, 'Erase everything')));
+}
+
+// ---- New-episode alerts ----
+// The service worker looks for new episodes when Chrome wakes it, which Chrome allows only for Orrery opened from its
+// home screen icon, and at times Chrome chooses (at most about twice a day, more often for an app you use a lot).
+const ALERT_EVERY = 12 * 3600e3;
+async function alertsReady() {
+  if (!('Notification' in window) || !navigator.serviceWorker) return 'This browser cannot show alerts.';
+  const reg = await navigator.serviceWorker.ready;
+  if (!reg.periodicSync) return 'This browser cannot check for episodes while Orrery is closed. Alerts work in Chrome on Android (and on a computer) with Orrery installed from Chrome’s menu.';
+  const background = await navigator.permissions?.query({ name: 'periodic-background-sync' }).catch(() => null);
+  if (background?.state !== 'granted') return 'Chrome checks in the background only for an installed Orrery. Add it to your home screen from Chrome’s menu, open it from that icon, and turn this on there.';
+  return '';
+}
+async function setAlerts(on) {
+  if (!on) {
+    state.episodeAlerts = false;
+    persist();
+    (await navigator.serviceWorker?.ready)?.periodicSync?.unregister('episodes').catch(() => {});
+    return true;
+  }
+  const problem = await alertsReady();
+  if (problem) { toast(problem); return false; }
+  if (await Notification.requestPermission() !== 'granted') {
+    toast('Notifications are blocked for Orrery. Allow them in Chrome’s site settings for Orrery, then try again.');
+    return false;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  try { await reg.periodicSync.register('episodes', { minInterval: ALERT_EVERY }); }
+  catch { toast('Chrome would not let Orrery check in the background. Open Orrery from its home screen icon and try again.'); return false; }
+  // Only episodes out from now on count, so turning this on does not bring a pile of old ones.
+  state.episodeAlerts = true;
+  state.episodeAlertsSince = Date.now();
+  await persist();
+  toast('Alerts are on. Chrome decides when to check, so an alert can come some hours after an episode is out.');
+  return true;
+}
+function alertsSection() {
+  const box = h('input', { type: 'checkbox', checked: !!state.episodeAlerts });
+  box.onchange = async () => { box.disabled = true; box.checked = await setAlerts(box.checked) ? box.checked : !box.checked; box.disabled = false; test.hidden = !box.checked; };
+  const test = h('button', { type: 'button', hidden: !state.episodeAlerts, onclick: async () => {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification('Orrery', { body: 'This is how an alert for a new episode looks.', tag: 'orrery-test', icon: 'icon-512.png' })
+      .catch(() => toast('The alert could not be shown. Check that notifications are allowed for Orrery.'));
+    reg.active?.postMessage('check-episodes');
+  } }, 'Send a test alert');
+  return h('div', { className: 'alerts' },
+    h('label', { className: 'check' }, box, 'Alert me when a new episode is out for something I’m watching'),
+    h('p', { className: 'muted' }, 'For anime and TV in Watching or Rewatching. On Android, add Orrery to your home screen from Chrome first and open it from that icon. Chrome chooses when to look, at most about twice a day, so an alert can come some hours after the episode is out. TV needs your TMDB key.'),
+    h('div', { className: 'row wrap' }, test));
 }
 
 // iPhone and iPad (an iPad can call itself a Mac), where a download from a home screen app has nowhere to go.

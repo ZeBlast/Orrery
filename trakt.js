@@ -56,7 +56,8 @@ export async function trakt(clientId, access, method, path, body) {
     if (res?.status === 429 && attempt < 3) { await wait((Number(res.headers.get('Retry-After')) || 2) * 1000); continue; }
     if (res?.ok) return res.status === 204 ? null : res.json().catch(() => null);
     const error = new Error(!res ? unreachable() : res.status === 401 ? 'Your Trakt sign-in has ended.'
-      : res.status === 403 ? 'Trakt did not accept the app ID. Check it in Settings.' : `Trakt returned an error (${res.status}).`);
+      : res.status === 403 ? 'Trakt did not accept the app ID. Check it in Settings.'
+      : res.status === 420 ? 'Your Trakt account is at one of its limits (a free account’s watchlist holds 250 titles).' : `Trakt returned an error (${res.status}).`);
     error.status = res?.status;
     error.signedOut = res?.status === 401;
     throw error;
@@ -338,3 +339,25 @@ export const TRAKT_SENDS = [
   ['unhistory', '/sync/history/remove'], ['history', '/sync/history'], ['unrate', '/sync/ratings/remove'], ['rate', '/sync/ratings'],
   ['unlist', '/sync/watchlist/remove'], ['list', '/sync/watchlist'], ['undrop', '/users/hidden/dropped/remove'], ['drop', '/users/hidden/dropped']
 ];
+
+// The parts above in four groups that are sent and kept apart: a group whose send fails is tried again later,
+// without stopping the others. Within a group, removing goes before adding.
+export const TRAKT_GROUPS = { history: ['unhistory', 'history'], rating: ['unrate', 'rate'], list: ['unlist', 'list'], drop: ['undrop', 'drop'] };
+const GROUP_FIELDS = { history: ['ep', 'plays', 'rep'], rating: ['rating'], list: ['list'], drop: ['drop'] };
+export const traktGroup = part => Object.keys(TRAKT_GROUPS).find(g => TRAKT_GROUPS[g].includes(part));
+// The groups a title had something to send in.
+export const traktGroupsOf = out => new Set(Object.entries(out).filter(([, v]) => v.length).map(([k]) => traktGroup(k)));
+
+// What Trakt has for a title after a send in which some groups did not go through: the old record, with the new
+// values of each group that did. So the next send repeats only what failed, and never sends episodes twice.
+export function traktLanded(snap, next, failed) {
+  if (!failed.size) return next;
+  const out = { ...(snap || EMPTY) };
+  for (const [group, fields] of Object.entries(GROUP_FIELDS)) {
+    if (failed.has(group)) continue;
+    for (const f of fields) if (f in next) out[f] = next[f]; else if (f === 'rep') delete out.rep;
+  }
+  // `fresh` dates catch-up episodes like a title never sent; once its episodes have gone, it no longer applies.
+  if (!failed.has('history')) delete out.fresh;
+  return out;
+}

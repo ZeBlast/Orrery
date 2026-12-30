@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newEntry } from '../model.js';
-import { traktClientIdFrom, traktNotFound, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY } from '../trakt.js';
+import { traktClientIdFrom, traktNotFound, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
 
 const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
 const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
@@ -251,4 +251,39 @@ test('Episodes sent are never taken back by an answer that does not show them ye
 test('Titles Trakt could not find are named from its answers', () => {
   const missing = traktNotFound([{ added: { episodes: 3 }, not_found: { shows: [{ ids: { tmdb: 5 } }], movies: [{ ids: { tmdb: 7 } }], episodes: [] } }, null, {}]);
   assert.deepEqual([...missing].sort(), ['movie:7', 'tv:5']);
+});
+
+test('A send that partly fails keeps what went, so episodes are never sent twice', () => {
+  // Watching, 4 episodes, rated 8, while Trakt had 2 episodes and the title on its watchlist.
+  const e = tv({ status: 'CURRENT', progress: 4, score: 8 });
+  const snap = { ep: 2, plays: 0, rating: 0, list: true, drop: false, at: 1 };
+  const { out, next } = traktChanges(e, snap, Date.parse('2026-12-30T12:00:00Z'));
+  assert.equal(out.history.length, 2, 'episodes 3 and 4');
+  assert.deepEqual([...traktGroupsOf(out)].sort(), ['history', 'list', 'rating']);
+  // The watchlist removal is turned down (say, a Trakt limit); history and ratings went.
+  const landed = traktLanded(snap, next, new Set(['list']));
+  assert.equal(landed.ep, 4);
+  assert.equal(landed.rating, 8);
+  assert.equal(landed.list, true, 'the watchlist still has it as far as Trakt knows');
+  // The next try sends only the watchlist change.
+  const again = traktChanges(e, landed, Date.parse('2026-12-30T12:10:00Z')).out;
+  assert.equal(again.history.length, 0, 'no episode goes twice');
+  assert.equal(again.rate.length, 0);
+  assert.equal(again.unlist.length, 1);
+  // With nothing failed, the record is simply the new one.
+  assert.deepEqual(traktLanded(snap, next, new Set()), next);
+});
+
+test('A failed watch history send keeps the first-match dating; one that went drops it', () => {
+  const snap = { ep: 0, plays: 0, rating: 0, list: false, drop: false, fresh: true };
+  const next = { ep: 5, plays: 0, rating: 7, list: false, drop: false };
+  assert.equal(traktLanded(snap, next, new Set(['history'])).fresh, true);
+  assert.equal(traktLanded(snap, next, new Set(['history'])).ep, 0);
+  assert.equal(traktLanded(snap, next, new Set(['rating'])).fresh, undefined);
+  assert.equal(traktLanded(snap, next, new Set(['rating'])).ep, 5);
+});
+
+test('Every part Trakt is sent belongs to one group', () => {
+  for (const [part] of TRAKT_SENDS) assert.ok(traktGroup(part), part);
+  assert.equal(Object.values(TRAKT_GROUPS).flat().length, TRAKT_SENDS.length);
 });
