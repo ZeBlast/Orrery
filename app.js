@@ -2,7 +2,7 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
-import { traktClientIdFrom, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
+import { traktClientIdFrom, traktNotFound, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
   traktChanges, traktRemoval, traktBody, TRAKT_SENDS } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
@@ -347,17 +347,31 @@ async function flushTrakt({ quiet = false } = {}) {
   let ok = true;
   try {
     let first = true;
+    const answers = [], sent = { episodes: 0, movies: 0 };
     for (const [part, path] of TRAKT_SENDS) {
       if (!parts[part].length) continue;
       // Trakt takes about one change a second.
       if (!first) await new Promise(r => setTimeout(r, 1100));
       first = false;
-      await traktCall('POST', path, traktBody(parts[part]));
+      const answer = await traktCall('POST', path, traktBody(parts[part]));
+      answers.push(answer);
+      if (part === 'history') { sent.episodes += answer?.added?.episodes || 0; sent.movies += answer?.added?.movies || 0; }
     }
+    // A title Trakt could not find keeps its old record, so nothing here is changed to match a send that went nowhere.
+    const missing = traktNotFound(answers);
+    let lost = 0;
     for (const { key, job, next, wait } of jobs) {
-      if (next && state.entries[key]) state.entries[key] = { ...state.entries[key], trakt: { ...next, at: Date.now() } };
-      if (state.traktOutbox[key] === job && !wait) delete state.traktOutbox[key];
+      const e = state.entries[key];
+      const gone = e && missing.has(`${e.kind}:${e.id}`);
+      if (gone) { lost++; state.entries[key] = { ...e, traktNotFound: Date.now() }; }
+      else if (next && e) { const { traktNotFound: _, ...rest } = e; state.entries[key] = { ...rest, trakt: { ...next, at: Date.now() } }; }
+      // A whole series waits for its seasons; TMDB is asked for them so its episodes can go on the next try.
+      if (wait && e && !e.seasons && !gone) state.entries[key] = { ...state.entries[key], needsDetails: true };
+      if (state.traktOutbox[key] === job && (!wait || gone)) delete state.traktOutbox[key];
     }
+    if (parts.history.length) state.traktLastSend = { at: Date.now(), episodes: sent.episodes, movies: sent.movies, missing: lost };
+    if (jobs.some(j => j.wait)) refreshTmdb();
+    if (lost && !quiet) toast(`Trakt could not find ${lost} title${lost === 1 ? '' : 's'} by TMDB number, so ${lost === 1 ? 'it was' : 'they were'} not changed on Trakt.`);
   } catch (error) {
     ok = false;
     if (error.signedOut) { traktFlushing = false; traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.'); return false; }
@@ -385,7 +399,8 @@ async function pullTrakt() {
   for (const e of linked) {
     const it = items.get(`${e.kind}:${e.id}`);
     if (it) matched.add(`${e.kind}:${e.id}`);
-    if (!it && !e.trakt) continue;
+    // A title Trakt sent nothing about is left as it is: a short or late answer must never undo what is here.
+    if (!it) continue;
     const view = traktView(it, e);
     const pending = !!state.traktOutbox[e.key];
     const { entry, take, push } = fromTrakt(e, view, e.trakt, { pending });
@@ -1543,6 +1558,7 @@ function traktSection(here) {
   const line = h('p', { className: 'muted' }, traktOn()
     ? `Signed in${state.traktUser ? ` as ${state.traktUser}` : ''}. TV and movies sync both ways${state.traktPush ? '' : ' (sending is off, so changes here stay here)'}. `
       + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to Trakt.` : '')
+      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): Trakt added ${state.traktLastSend.episodes} episode${state.traktLastSend.episodes === 1 ? '' : 's'} and ${state.traktLastSend.movies} movie${state.traktLastSend.movies === 1 ? '' : 's'}${state.traktLastSend.missing ? `, and could not find ${state.traktLastSend.missing} title${state.traktLastSend.missing === 1 ? '' : 's'}` : ''}.` : '')
     : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.');
   if (traktOn()) {
     const unsent = unsentToTrakt().length;
@@ -2312,4 +2328,15 @@ try {
 render();
 await finishSignIn();
 await finishTraktSignIn();
+// Once: Completed shows and seasons that an earlier Trakt sync set back to 0 episodes get their full count back, and
+// go to Trakt dated the day you finished them.
+if (!state.traktRepaired) {
+  state.traktRepaired = true;
+  for (const e of Object.values(state.entries)) if (e.source === 'tmdb' && e.kind === 'tv' && e.status === 'COMPLETED' && !e.progress && e.total) {
+    state.entries[e.key] = { ...e, progress: e.total, editedAt: Date.now(), ...(e.trakt && { trakt: { ...e.trakt, fresh: true } }) };
+    queueTrakt(e.key, 'save', state.entries[e.key]);
+  }
+  await persist();
+  render();
+}
 tick();

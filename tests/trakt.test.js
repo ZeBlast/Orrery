@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newEntry } from '../model.js';
-import { traktClientIdFrom, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY } from '../trakt.js';
+import { traktClientIdFrom, traktNotFound, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY } from '../trakt.js';
 
 const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
 const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
@@ -229,4 +229,26 @@ test('Removing clears Trakt history only when chosen', () => {
   assert.deepEqual(traktBody(traktRemoval({ ...show, history: true }).unhistory), { shows: [{ ids: { tmdb: 1 } }] });
   assert.deepEqual(traktBody(traktRemoval({ ...show, season: 2, history: true }).unhistory), { shows: [{ ids: { tmdb: 1 }, seasons: [{ number: 2 }] }] });
   assert.deepEqual(traktBody(traktRemoval({ kind: 'movie', id: 7, season: null, snap: { ep: 1, plays: 2 }, history: true }).unhistory), { movies: [{ ids: { tmdb: 7 } }] });
+});
+
+test('Episodes sent are never taken back by an answer that does not show them yet', () => {
+  const e = tv({ status: 'COMPLETED', progress: 10 });
+  const sentAt = Date.parse('2026-12-30T04:00:00Z');
+  const snap = { ep: 10, plays: 0, rating: 0, list: false, drop: false, at: sentAt };
+  // Trakt's answer has none of them, and nothing on Trakt changed since: progress stays.
+  const stale = fromTrakt(e, { ep: 0, plays: 0, rating: 0, list: false, drop: false, at: Date.parse('2026-12-01T00:00:00Z') }, snap);
+  assert.deepEqual(stale.take, []);
+  assert.equal(stale.entry.progress, 10);
+  // History removed on Trakt after the last sync does come back as fewer episodes.
+  const removed = fromTrakt(tv({ status: 'CURRENT', progress: 6 }), { ep: 4, plays: 0, rating: 0, list: false, drop: false, at: sentAt + 60e3 }, { ...snap, ep: 6 });
+  assert.equal(removed.entry.progress, 4);
+  // A movie's plays are kept the same way.
+  const m = fromTrakt(film({ status: 'COMPLETED', progress: 1, repeat: 1 }), { ep: 0, plays: 0, rating: 0, list: false, drop: false, at: 0 }, { ep: 1, plays: 2, rating: 0, list: false, drop: false, at: sentAt });
+  assert.equal(m.entry.status, 'COMPLETED');
+  assert.equal(m.entry.repeat, 1);
+});
+
+test('Titles Trakt could not find are named from its answers', () => {
+  const missing = traktNotFound([{ added: { episodes: 3 }, not_found: { shows: [{ ids: { tmdb: 5 } }], movies: [{ ids: { tmdb: 7 } }], episodes: [] } }, null, {}]);
+  assert.deepEqual([...missing].sort(), ['movie:7', 'tv:5']);
 });

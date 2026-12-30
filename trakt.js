@@ -69,7 +69,7 @@ async function pages(get, path, limit = 100) {
   const out = [], seen = new Set();
   for (let page = 1; page <= 100; page++) {
     const rows = await get(`${path}${path.includes('?') ? '&' : '?'}page=${page}&limit=${limit}`) || [];
-    const fresh = rows.filter(r => { const id = JSON.stringify([r.type, r.id, r.show?.ids?.trakt, r.movie?.ids?.trakt, r.season?.ids?.trakt]); return !seen.has(id) && seen.add(id); });
+    const fresh = (Array.isArray(rows) ? rows : []).filter(r => { const id = JSON.stringify([r.type, r.id, r.show?.ids?.trakt ?? r.show?.ids?.tmdb, r.movie?.ids?.trakt ?? r.movie?.ids?.tmdb, r.season?.ids?.trakt, r.season?.number]); return !seen.has(id) && seen.add(id); });
     out.push(...fresh);
     if (!rows.length || !fresh.length) break;
   }
@@ -79,8 +79,9 @@ async function pages(get, path, limit = 100) {
 // Everything Orrery reads from your Trakt account, in one go.
 export async function readTrakt(get) {
   const [shows, movies, watchlist, ratings, dropped] = [
-    await get('/sync/watched/shows?extended=full'),
-    await get('/sync/watched/movies?extended=full'),
+    // Read page by page in case Trakt splits them; a list Trakt sends whole ends after the first page.
+    await pages(get, '/sync/watched/shows?extended=full'),
+    await pages(get, '/sync/watched/movies?extended=full'),
     await pages(get, '/sync/watchlist?extended=full'),
     await pages(get, '/sync/ratings'),
     await pages(get, '/users/hidden/dropped')
@@ -181,6 +182,9 @@ export function fromTrakt(e, view, snap, { pending = false } = {}) {
       if (trakt) take.push(f); else push = true;
     } else {
       if (view[f] === snap[f]) continue; // not changed on Trakt
+      // Fewer episodes or plays than at the last sync counts only when Trakt shows activity on the title since then.
+      // Otherwise Trakt simply has not recorded (or not yet shown) what Orrery sent, and nothing seen is taken away.
+      if ((f === 'ep' || f === 'plays') && view[f] < snap[f] && (view.at || 0) <= (snap.at || 0)) continue;
       if (pending && mine[f] !== snap[f] && (e.editedAt || 0) > view.at) continue; // changed here more recently
       take.push(f);
     }
@@ -319,6 +323,17 @@ export function traktBody(parts) {
 }
 
 // Which request each part goes to, in the order they are sent.
+// The movies and shows (by TMDB number) that Trakt answered it could not find, from the answers to what was sent.
+export function traktNotFound(answers) {
+  const out = new Set();
+  for (const a of answers) {
+    const nf = a?.not_found || {};
+    for (const m of nf.movies || []) if (m?.ids?.tmdb) out.add(`movie:${m.ids.tmdb}`);
+    for (const s of [...nf.shows || [], ...nf.seasons || []]) if (s?.ids?.tmdb) out.add(`tv:${s.ids.tmdb}`);
+  }
+  return out;
+}
+
 export const TRAKT_SENDS = [
   ['unhistory', '/sync/history/remove'], ['history', '/sync/history'], ['unrate', '/sync/ratings/remove'], ['rate', '/sync/ratings'],
   ['unlist', '/sync/watchlist/remove'], ['list', '/sync/watchlist'], ['undrop', '/users/hidden/dropped/remove'], ['drop', '/users/hidden/dropped']
