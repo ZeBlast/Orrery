@@ -231,16 +231,29 @@ export function fromTrakt(e, view, snap, { pending = false } = {}) {
 }
 
 // A movie or show that is on Trakt and not here yet. Its details come from TMDB once a key is set (needsDetails).
-export function entryFromTrakt(it, scoreFormat, now = Date.now()) {
+export function entryFromTrakt(it, scoreFormat, now = Date.now(), season = null) {
+  const name = it.title || `${it.kind === 'movie' ? 'Movie' : 'TV'} #${it.id}`;
   const base = newEntry({
-    key: `tmdb:${it.kind}:${it.id}`, source: 'tmdb', kind: it.kind, id: it.id, season: null, title: it.title || `${it.kind === 'movie' ? 'Movie' : 'TV'} #${it.id}`,
-    titles: [], year: it.year, format: it.kind === 'movie' ? 'MOVIE' : 'SERIES', total: it.kind === 'movie' ? 1 : null,
-    url: `https://www.themoviedb.org/${it.kind}/${it.id}`, fetchedAt: now, needsDetails: true, scoreFormat,
+    key: `tmdb:${it.kind}:${it.id}` + (season === null ? '' : `:s${season}`), source: 'tmdb', kind: it.kind, id: it.id, season,
+    title: season === null ? name : `${name}: Season ${season}`,
+    titles: [], year: it.year, format: it.kind === 'movie' ? 'MOVIE' : season === null ? 'SERIES' : 'SEASON', total: it.kind === 'movie' ? 1 : null,
+    url: `https://www.themoviedb.org/${it.kind}/${it.id}` + (season === null ? '' : `/season/${season}`), fetchedAt: now, needsDetails: true, scoreFormat,
     addedAt: it.at || now, updatedAt: 0
   }, now);
   const view = traktView(it, base);
   const { entry } = fromTrakt(base, view, { ...EMPTY });
-  return { ...entry, addedAt: it.at || now, updatedAt: it.at || now, editedAt: null, trakt: { ...view } };
+  return { ...entry, addedAt: it.at || now, updatedAt: it.at || now, editedAt: null, fromTrakt: true, trakt: { ...view } };
+}
+
+// The seasons of a show on Trakt that you watched some of or have on your watchlist, specials left out.
+export const traktSeasons = it => [...new Set([...[...it.seasons.keys()].filter(n => n > 0 && it.seasons.get(n).size), ...[...it.listSeasons].filter(n => n > 0)])].sort((a, b) => a - b);
+
+// A show on Trakt comes in as one title per season when you keep seasons apart (and it has more than one), so it
+// matches a device where each season was added on its own. A movie, or a show with one season, is one title.
+export function entriesFromTrakt(it, scoreFormat, { perSeason = true, now = Date.now() } = {}) {
+  const seasons = it.kind === 'tv' && perSeason ? traktSeasons(it) : [];
+  if (seasons.length < 2) return [entryFromTrakt(it, scoreFormat, now)];
+  return seasons.map(n => entryFromTrakt(it, scoreFormat, now, n));
 }
 
 // ---- What to send for one title: the difference between it here and what Trakt had at the last sync ----

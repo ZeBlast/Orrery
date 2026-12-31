@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newEntry } from '../model.js';
-import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
+import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
 
 const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
 const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
@@ -334,4 +334,25 @@ test('Titles with more watched here than Trakt showed are found', () => {
   const again = tv({ key: 'tmdb:tv:4', id: 4, status: 'REPEATING', progress: 2, trakt: snap, traktSeen: { ep: 0, plays: 0 } });
   const movie = film({ status: 'COMPLETED', progress: 1, trakt: { ...snap, ep: 1, plays: 1 }, traktSeen: { ep: 0, plays: 0 } });
   assert.deepEqual(historyBehind([behind, even, unread, again, movie]).map(e => e.key), ['tmdb:tv:1', 'tmdb:movie:7']);
+});
+
+test('A show on Trakt with more than one season comes in as one title per season', () => {
+  const show = { title: 'Long Show', year: 2020, ids: { tmdb: 8 } };
+  const ep = (season, number) => ({ id: season * 100 + number, type: 'episode', watched_at: '2026-01-01T00:00:00Z', show, episode: { season, number } });
+  const items = traktLibrary({
+    history: [ep(1, 1), ep(1, 2), ep(2, 1), ep(0, 1)],
+    watchlist: [{ type: 'season', listed_at: '2026-01-02T00:00:00Z', show, season: { number: 3 } }],
+    ratings: [{ type: 'season', rating: 9, rated_at: '2026-01-01T00:00:00Z', show, season: { number: 1 } }]
+  });
+  const it = items.get('tv:8');
+  assert.deepEqual(traktSeasons(it), [1, 2, 3]);
+  const made = entriesFromTrakt(it, 'POINT_10');
+  assert.deepEqual(made.map(e => e.key), ['tmdb:tv:8:s1', 'tmdb:tv:8:s2', 'tmdb:tv:8:s3']);
+  assert.deepEqual(made.map(e => [e.season, e.progress, e.status, e.title]), [
+    [1, 2, 'CURRENT', 'Long Show: Season 1'], [2, 1, 'CURRENT', 'Long Show: Season 2'], [3, 0, 'PLANNING', 'Long Show: Season 3']]);
+  assert.equal(made[0].score, 9);
+  assert.ok(made.every(e => e.fromTrakt && e.needsDetails && e.format === 'SEASON'));
+  assert.equal(entriesFromTrakt(it, 'POINT_10', { perSeason: false })[0].key, 'tmdb:tv:8');
+  const one = traktLibrary({ history: [ep(1, 1)] }).get('tv:8');
+  assert.deepEqual(entriesFromTrakt(one, 'POINT_10').map(e => e.key), ['tmdb:tv:8']);
 });

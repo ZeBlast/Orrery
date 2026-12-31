@@ -2,7 +2,7 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
-import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
+import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons,
   traktChanges, traktRemoval, traktBody, TRAKT_SENDS, traktGroup, traktGroupsOf, traktLanded } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
@@ -11,7 +11,7 @@ const $ = id => document.getElementById(id);
 const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
   anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
   // Trakt, for TV and movies: the app ID, the sign-in, and changes waiting to go.
-  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
+  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktSeasons: true, traktSplitDone: false, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
   // New-episode alerts, and from when they count.
   episodeAlerts: false, episodeAlertsSince: 0,
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
@@ -79,8 +79,9 @@ async function refreshTmdb() {
       if (found) {
         const media = mediaFromTmdb(e.kind, d, e.season);
         const next = { ...e, ...media, genres: e.genresEdited ? e.genres : media.genres, needsDetails: false };
-        // A show brought in from Trakt is known to be finished only once TMDB says how many episodes it has.
-        if (e.needsDetails && next.status === 'CURRENT' && next.total && next.progress >= next.total && !next.airing) next.status = 'COMPLETED';
+        // A show brought in from Trakt is known to be finished only once TMDB says how many episodes it has: all of
+        // them watched, and nothing more to come (or, for a season, the whole season aired).
+        if (e.needsDetails && next.status === 'CURRENT' && next.total && next.progress >= next.total && (!next.airing || next.aired >= next.total)) next.status = 'COMPLETED';
         state.entries[key] = next;
       } else if (gone || d || (!state.tmdbKey && tmdbAge(e) > REFRESH_AFTER) || tmdbAge(e) > EXPIRES_AFTER) {
         state.entries[key] = stripTmdb(e);
@@ -462,14 +463,33 @@ async function pullTrakt({ full = false } = {}) {
     // Only what you watched, have on your watchlist or dropped; a rating alone does not add a title.
     if (!it.plays && !it.seasons.size && !it.list && !it.drop) continue;
     if (it.anime) { report.anime++; continue; }
-    const key = `tmdb:${it.kind}:${it.id}`;
-    if (state.deleted[key] >= it.at) { report.removedHere++; continue; }
-    state.entries[key] = entryFromTrakt(it, state.scoreFormat);
+    const made = entriesFromTrakt(it, state.scoreFormat, { perSeason: state.traktSeasons !== false });
+    if (made.every(e => state.deleted[e.key] >= it.at) || state.deleted[`tmdb:${it.kind}:${it.id}`] >= it.at) { report.removedHere++; continue; }
+    for (const e of made) if (!(state.deleted[e.key] >= it.at)) state.entries[e.key] = e;
     count.added++;
+  }
+  // Once: shows an earlier read brought in from Trakt as one title, and not touched here since, are split into
+  // seasons the same way, so this device matches one where each season was added on its own.
+  let details = false;
+  if (state.traktSeasons !== false && !state.traktSplitDone) {
+    for (const e of Object.values(state.entries)) {
+      if (e.source !== 'tmdb' || e.kind !== 'tv' || e.season !== null || e.editedAt || state.traktOutbox[e.key]) continue;
+      const it = items.get(`tv:${e.id}`);
+      if (!it || !(e.fromTrakt || e.addedAt === it.at || e.addedAt === e.updatedAt)) continue;
+      const made = entriesFromTrakt(it, state.scoreFormat);
+      // One title still: look at it again once TMDB answers, so a show you finished between seasons is Completed.
+      if (made.length < 2) { if (e.status === 'CURRENT') { state.entries[e.key] = { ...state.entries[e.key], needsDetails: true }; details = true; } continue; }
+      if (made.some(m => state.entries[m.key])) continue;
+      delete state.entries[e.key];
+      for (const m of made) state.entries[m.key] = m;
+      report.split = (report.split || 0) + 1;
+      details = true;
+    }
+    state.traktSplitDone = true;
   }
   report.added = count.added;
   Object.assign(state, { traktActivity: mark, traktLastSync: Date.now(), traktLastPull: report, traktLastError: null });
-  if (count.added) refreshTmdb();
+  if (count.added || details) refreshTmdb();
   return count;
 }
 
@@ -1624,6 +1644,7 @@ function traktSection(here) {
     ? `Signed in${state.traktUser ? ` as ${state.traktUser}` : ''}. TV and movies sync both ways${state.traktPush ? '' : ' (sending is off, so changes here stay here)'}. `
       + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (Object.keys(state.traktOutbox).length ? ` ${plural(Object.keys(state.traktOutbox).length, 'change')} waiting to go to Trakt.` : '')
       + (state.traktLastPull ? ` Last full read (${ago(state.traktLastPull.at)}): Trakt has ${plural(state.traktLastPull.shows, 'show')} and ${plural(state.traktLastPull.movies, 'movie')}; ${state.traktLastPull.here} already here, ${state.traktLastPull.added} added`
+        + (state.traktLastPull.split ? `, ${plural(state.traktLastPull.split, 'show')} split into seasons` : '')
         + (state.traktLastPull.fromHistory ? `, ${plural(state.traktLastPull.fromHistory, 'show')} found only in your watch history` : '')
         + (state.traktLastPull.anime ? `, ${state.traktLastPull.anime} left out as anime` : '') + (state.traktLastPull.removedHere ? `, ${state.traktLastPull.removedHere} left out because you removed them here` : '') + '.' : '')
       + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): ${state.traktLastSend.sentEpisodes !== undefined ? `Orrery sent ${plural(state.traktLastSend.sentEpisodes, 'episode')} and ${plural(state.traktLastSend.sentMovies, 'movie')}; ` : ''}Trakt took ${plural(state.traktLastSend.episodes, 'episode')} and ${plural(state.traktLastSend.movies, 'movie')}${state.traktLastSend.already ? ` (it already had ${state.traktLastSend.already})` : ''}${state.traktLastSend.missing ? `, and could not find ${plural(state.traktLastSend.missing, 'title')}` : ''}.` : '')
@@ -1641,7 +1662,9 @@ function traktSection(here) {
     // Outside the settings form, so it saves by itself.
     const sending = h('div', { className: 'wide', onchange: event => { state.traktPush = event.target.checked; persist(); } },
       check('traktPush', 'Send my TV and movie changes to Trakt', state.traktPush));
-    return h('div', {}, line, limit, sending,
+    const seasonsBox = h('div', { className: 'wide', onchange: event => { state.traktSeasons = event.target.checked; persist(); } },
+      check('traktSeasons', 'Bring in shows from Trakt as one title per season', state.traktSeasons !== false));
+    return h('div', {}, line, limit, sending, seasonsBox,
       h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
       h('div', { className: 'row wrap' },
         h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = lineText(); } }, 'Sync now'),
@@ -1779,8 +1802,8 @@ function settings() {
       h('button', { className: 'danger', onclick: () => {
         if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList or Trakt.')) return;
         // Keys and the AniList sign-in are settings, not part of the library.
-        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush } = state;
-        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush };
+        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons } = state;
+        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons };
         filter.list = '';
         persist();
         render();
@@ -1861,9 +1884,9 @@ async function restore(file) {
     if (data.version !== 1 || typeof data.entries !== 'object') throw new Error();
     if (!confirm(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`)) return;
     const entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(newEntry(e))]));
-    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush } = state;
+    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons } = state;
     state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {},
-      traktClientId, traktToken, traktUser, traktPush, traktOutbox: {}, traktActivity: '' };
+      traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktOutbox: {}, traktActivity: '' };
     persist();
     render();
     closeDialog();
