@@ -454,8 +454,9 @@ async function pullTrakt({ full = false } = {}) {
     if (push && !pending) queueTrakt(e.key, 'save', state.entries[e.key]);
   }
   // What this read found, kept for Settings, so a title missing on one device can be explained there.
-  const report = { at: Date.now(), shows: 0, movies: 0, added: 0, anime: 0, removedHere: 0, here: matched.size };
+  const report = { at: Date.now(), shows: 0, movies: 0, added: 0, anime: 0, removedHere: 0, here: matched.size, fromHistory: 0 };
   for (const it of items.values()) if (it.plays || it.seasons.size || it.list || it.drop) report[it.kind === 'movie' ? 'movies' : 'shows']++;
+  for (const it of items.values()) if (it.fromHistory) report.fromHistory++;
   for (const [id, it] of items) {
     if (matched.has(id)) continue;
     // Only what you watched, have on your watchlist or dropped; a rating alone does not add a title.
@@ -527,7 +528,7 @@ function resendHistory() {
   }
   flushTrakt().then(() => {
     const last = state.traktLastSend;
-    toast(last && !last.short ? `Trakt added ${last.episodes} episode${last.episodes === 1 ? '' : 's'} and ${last.movies} movie${last.movies === 1 ? '' : 's'}` : 'Trakt did not add all of it. Settings → Trakt shows Trakt’s answer.');
+    toast(last && !last.short ? `Trakt has ${last.episodes} episode${last.episodes === 1 ? '' : 's'} and ${last.movies} movie${last.movies === 1 ? '' : 's'}` : 'Trakt did not add all of it. Settings → Trakt shows Trakt’s answer.');
     if ($('dialog').open) settings();
   });
 }
@@ -1623,8 +1624,9 @@ function traktSection(here) {
     ? `Signed in${state.traktUser ? ` as ${state.traktUser}` : ''}. TV and movies sync both ways${state.traktPush ? '' : ' (sending is off, so changes here stay here)'}. `
       + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (Object.keys(state.traktOutbox).length ? ` ${plural(Object.keys(state.traktOutbox).length, 'change')} waiting to go to Trakt.` : '')
       + (state.traktLastPull ? ` Last full read (${ago(state.traktLastPull.at)}): Trakt has ${plural(state.traktLastPull.shows, 'show')} and ${plural(state.traktLastPull.movies, 'movie')}; ${state.traktLastPull.here} already here, ${state.traktLastPull.added} added`
+        + (state.traktLastPull.fromHistory ? `, ${plural(state.traktLastPull.fromHistory, 'show')} found only in your watch history` : '')
         + (state.traktLastPull.anime ? `, ${state.traktLastPull.anime} left out as anime` : '') + (state.traktLastPull.removedHere ? `, ${state.traktLastPull.removedHere} left out because you removed them here` : '') + '.' : '')
-      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): ${state.traktLastSend.sentEpisodes !== undefined ? `Orrery sent ${plural(state.traktLastSend.sentEpisodes, 'episode')} and ${plural(state.traktLastSend.sentMovies, 'movie')}; ` : ''}Trakt added ${plural(state.traktLastSend.episodes, 'episode')} and ${plural(state.traktLastSend.movies, 'movie')}${state.traktLastSend.missing ? `, and could not find ${plural(state.traktLastSend.missing, 'title')}` : ''}.` : '')
+      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): ${state.traktLastSend.sentEpisodes !== undefined ? `Orrery sent ${plural(state.traktLastSend.sentEpisodes, 'episode')} and ${plural(state.traktLastSend.sentMovies, 'movie')}; ` : ''}Trakt took ${plural(state.traktLastSend.episodes, 'episode')} and ${plural(state.traktLastSend.movies, 'movie')}${state.traktLastSend.already ? ` (it already had ${state.traktLastSend.already})` : ''}${state.traktLastSend.missing ? `, and could not find ${plural(state.traktLastSend.missing, 'title')}` : ''}.` : '')
       + (historyBehind(Object.values(state.entries)).length ? ` ${plural(historyBehind(Object.values(state.entries)).length, 'title')} here ${historyBehind(Object.values(state.entries)).length === 1 ? 'has' : 'have'} more watched than Trakt showed at the last full read.` : '')
       + (state.traktLastError ? ` The last sync failed (${ago(state.traktLastError.at)}): ${state.traktLastError.message}` : '')
     : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.';
@@ -1647,7 +1649,7 @@ function traktSection(here) {
         behind > 0 && h('button', { onclick: resendHistory }, `Send watch history again for ${behind} title${behind === 1 ? '' : 's'}`),
         h('button', { onclick: () => { traktSignOut('Signed out of Trakt.', true); closeDialog(); } }, 'Sign out')),
       state.traktLastSend?.answer && h('details', {}, h('summary', {}, 'Trakt’s answer to the last send'),
-        h('p', { className: 'muted' }, 'Trakt added less than Orrery sent. This is what Trakt answered; it holds only counts and TMDB numbers.'),
+        h('p', { className: 'muted' }, 'Trakt took less than Orrery sent. This is what Trakt answered; it holds only counts and TMDB numbers.'),
         h('pre', { className: 'trakt-answer' }, state.traktLastSend.answer)));
   }
   const clientId = h('input', { value: state.traktClientId, placeholder: 'Client ID', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, 'aria-label': 'Trakt app Client ID' });

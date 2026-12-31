@@ -293,7 +293,37 @@ test('A history send counts only what Trakt says it added', () => {
   assert.equal(historyTaken(parts, { added: { episodes: 2, movies: 1 } }).short, false);
   assert.equal(historyTaken(parts, { added: { episodes: 0, movies: 0 } }).short, true);
   assert.equal(historyTaken(parts, null).short, true);
-  assert.deepEqual(historyTaken(parts, { added: { episodes: 1, movies: 1 } }), { sentEpisodes: 2, sentMovies: 1, episodes: 1, movies: 1, short: true });
+  assert.deepEqual(historyTaken(parts, { added: { episodes: 1, movies: 1 } }), { sentEpisodes: 2, sentMovies: 1, episodes: 1, movies: 1, already: 0, short: true });
+});
+
+test('Plays Trakt already had (updated) count as on Trakt', () => {
+  const parts = [{ type: 'episode' }, { type: 'episode' }, { type: 'movie' }];
+  const taken = historyTaken(parts, { added: { episodes: 0, movies: 0 }, updated: { episodes: 2, movies: 1 } });
+  assert.equal(taken.short, false);
+  assert.equal(taken.already, 3);
+  assert.equal(historyTaken(parts, { added: { episodes: 1, movies: 0 }, updated: { episodes: 0, movies: 1 } }).short, true);
+});
+
+test('Episodes in the watch history count when the watched list leaves the show out', () => {
+  const show = id => ({ title: 'S' + id, ids: { tmdb: id, trakt: id } });
+  const ep = (id, season, number, at = '2026-01-01T00:00:00Z') => ({ id: id * 1000 + season * 100 + number, type: 'episode', watched_at: at, show: show(id), episode: { season, number, ids: { trakt: id * 1000 + season * 100 + number } } });
+  const items = traktLibrary({
+    shows: [{ last_watched_at: '2026-01-01T00:00:00Z', show: show(1), seasons: [{ number: 1, episodes: [{ number: 1, last_watched_at: '2026-01-01T00:00:00Z' }] }] }],
+    history: [ep(1, 1, 1), ep(1, 1, 2), ep(2, 1, 1), ep(2, 1, 2), ep(2, 1, 2), ep(2, 2, 1)]
+  });
+  assert.equal(traktView(items.get('tv:1'), { kind: 'tv', season: null }).ep, 2);
+  assert.equal(traktView(items.get('tv:2'), { kind: 'tv', season: null }).ep, 3);
+  assert.equal(traktView(items.get('tv:2'), { kind: 'tv', season: 2 }).ep, 1);
+  assert.ok(items.get('tv:2').fromHistory);
+});
+
+test('Episodes in the watch history from before a reset on Trakt do not count', () => {
+  const show = { title: 'S', ids: { tmdb: 3 } };
+  const items = traktLibrary({
+    shows: [{ last_watched_at: '2026-03-01T00:00:00Z', reset_at: '2026-02-01T00:00:00Z', show, seasons: [{ number: 1, episodes: [{ number: 1, last_watched_at: '2026-03-01T00:00:00Z' }] }] }],
+    history: [{ id: 1, type: 'episode', watched_at: '2026-01-01T00:00:00Z', show, episode: { season: 1, number: 2 } }]
+  });
+  assert.equal(traktView(items.get('tv:3'), { kind: 'tv', season: null }).ep, 1);
 });
 
 test('Titles with more watched here than Trakt showed are found', () => {

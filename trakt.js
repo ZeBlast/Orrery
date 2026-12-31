@@ -66,11 +66,11 @@ export async function trakt(clientId, access, method, path, body) {
 
 // Lists that come in pages. An empty page, or one that adds nothing new (in case Trakt sends the whole list every
 // time), ends it; a short page does not, since Trakt may send fewer than asked for.
-async function pages(get, path, limit = 100) {
+async function pages(get, path, limit = 100, most = 100) {
   const out = [], seen = new Set();
-  for (let page = 1; page <= 100; page++) {
+  for (let page = 1; page <= most; page++) {
     const rows = await get(`${path}${path.includes('?') ? '&' : '?'}page=${page}&limit=${limit}`) || [];
-    const fresh = (Array.isArray(rows) ? rows : []).filter(r => { const id = JSON.stringify([r.type, r.id, r.show?.ids?.trakt ?? r.show?.ids?.tmdb, r.movie?.ids?.trakt ?? r.movie?.ids?.tmdb, r.season?.ids?.trakt, r.season?.number]); return !seen.has(id) && seen.add(id); });
+    const fresh = (Array.isArray(rows) ? rows : []).filter(r => { const id = JSON.stringify([r.type, r.id, r.episode?.ids?.trakt, r.show?.ids?.trakt ?? r.show?.ids?.tmdb, r.movie?.ids?.trakt ?? r.movie?.ids?.tmdb, r.season?.ids?.trakt, r.season?.number]); return !seen.has(id) && seen.add(id); });
     out.push(...fresh);
     if (!rows.length || !fresh.length) break;
   }
@@ -78,16 +78,19 @@ async function pages(get, path, limit = 100) {
 }
 
 // Everything Orrery reads from your Trakt account, in one go.
+// Trakt's list of watched shows can leave out shows whose episodes are in your watch history, so the episodes in
+// your history are read too, and an episode in either one counts as watched.
 export async function readTrakt(get) {
-  const [shows, movies, watchlist, ratings, dropped] = [
+  const [shows, movies, watchlist, ratings, dropped, history] = [
     // Read page by page in case Trakt splits them; a list Trakt sends whole ends after the first page.
     await pages(get, '/sync/watched/shows?extended=full'),
     await pages(get, '/sync/watched/movies?extended=full'),
     await pages(get, '/sync/watchlist?extended=full'),
     await pages(get, '/sync/ratings'),
-    await pages(get, '/users/hidden/dropped')
+    await pages(get, '/users/hidden/dropped'),
+    await pages(get, '/sync/history/episodes', 100, 300)
   ];
-  return { shows: shows || [], movies: movies || [], watchlist, ratings, dropped };
+  return { shows: shows || [], movies: movies || [], watchlist, ratings, dropped, history };
 }
 
 // ---- What Trakt's data says, title by title ----
@@ -97,7 +100,7 @@ const FIELDS = ['ep', 'plays', 'rating', 'list', 'drop'];
 
 // One record per movie or show, by its TMDB number. A show's episodes watched before its progress was reset on
 // Trakt (to watch it again) do not count towards where you are.
-export function traktLibrary({ shows = [], movies = [], watchlist = [], ratings = [], dropped = [] }) {
+export function traktLibrary({ shows = [], movies = [], watchlist = [], ratings = [], dropped = [], history = [] }) {
   const items = new Map();
   const item = (kind, media, at = 0) => {
     const id = media?.ids?.tmdb;
@@ -112,14 +115,28 @@ export function traktLibrary({ shows = [], movies = [], watchlist = [], ratings 
     it.at = Math.max(it.at, at);
     return it;
   };
+  const resets = new Map();
+  const watch = (it, season, number) => {
+    if (!it.seasons.has(season)) it.seasons.set(season, new Set());
+    it.seasons.get(season).add(number);
+  };
   for (const w of shows) {
     const it = item('tv', w.show, Math.max(time(w.last_watched_at), time(w.last_updated_at)));
     if (!it) continue;
     const reset = time(w.reset_at);
-    for (const s of w.seasons || []) {
-      const eps = new Set((s.episodes || []).filter(e => !reset || time(e.last_watched_at) > reset).map(e => e.number));
-      if (eps.size) it.seasons.set(s.number, eps);
-    }
+    if (reset) resets.set(it, reset);
+    it.fromList = true;
+    for (const s of w.seasons || []) for (const e of s.episodes || []) if (!reset || time(e.last_watched_at) > reset) watch(it, s.number, e.number);
+  }
+  for (const h of history) {
+    if (h.type !== 'episode' || !h.episode) continue;
+    const it = item('tv', h.show, time(h.watched_at));
+    if (!it) continue;
+    const reset = resets.get(it);
+    if (reset && time(h.watched_at) <= reset) continue;
+    const before = it.seasons.get(h.episode.season)?.size || 0;
+    watch(it, h.episode.season, h.episode.number);
+    if ((it.seasons.get(h.episode.season)?.size || 0) > before) it.fromHistory = true;
   }
   for (const w of movies) {
     const it = item('movie', w.movie, Math.max(time(w.last_watched_at), time(w.last_updated_at)));
@@ -339,8 +356,11 @@ export function traktNotFound(answers) {
 // only counts as landed when Trakt added as many plays as were sent.
 export function historyTaken(parts, answer) {
   const sentEpisodes = parts.filter(p => p.type === 'episode').length, sentMovies = parts.filter(p => p.type === 'movie').length;
-  const episodes = answer?.added?.episodes || 0, movies = answer?.added?.movies || 0;
-  return { sentEpisodes, sentMovies, episodes, movies, short: episodes < sentEpisodes || movies < sentMovies };
+  // Trakt counts a play it already had, with the same time, as updated: it is on Trakt all the same.
+  const count = kind => (answer?.added?.[kind] || 0) + (answer?.updated?.[kind] || 0);
+  const episodes = count('episodes'), movies = count('movies');
+  const already = (answer?.updated?.episodes || 0) + (answer?.updated?.movies || 0);
+  return { sentEpisodes, sentMovies, episodes, movies, already, short: episodes < sentEpisodes || movies < sentMovies };
 }
 
 // Titles here with more watched than Trakt showed at the last full read: their watch history did not reach Trakt.
