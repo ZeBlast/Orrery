@@ -1,6 +1,6 @@
 // Keeps the app itself openable offline. Data from AniList and TMDB is never cached here.
 importScripts('alerts.js');
-const CACHE = 'orrery-shell-v11';
+const CACHE = 'orrery-shell-v12';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'model.js', 'store.js', 'trakt.js', 'alerts.js', 'sky.js', 'icon.svg', 'tmdb.svg',
   'manifest.webmanifest', 'fonts/manrope-latin-wght-normal.woff2', 'fonts/cormorant-latin-wght-italic.woff2'];
 

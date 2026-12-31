@@ -2,7 +2,7 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
-import { traktClientIdFrom, traktNotFound, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
+import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt,
   traktChanges, traktRemoval, traktBody, TRAKT_SENDS, traktGroup, traktGroupsOf, traktLanded } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
@@ -355,7 +355,8 @@ async function flushTrakt({ quiet = false } = {}) {
   let stop = null;
   try {
     let first = true;
-    const answers = [], sent = { episodes: 0, movies: 0 };
+    const answers = [];
+    let historyAnswer, answerText = '';
     for (const [part, path] of TRAKT_SENDS) {
       const group = traktGroup(part);
       if (!parts[part].length || failed.has(group)) continue;
@@ -366,7 +367,7 @@ async function flushTrakt({ quiet = false } = {}) {
       try {
         const answer = await traktCall('POST', path, traktBody(parts[part]));
         answers.push(answer);
-        if (part === 'history') { sent.episodes += answer?.added?.episodes || 0; sent.movies += answer?.added?.movies || 0; }
+        if (part === 'history') { historyAnswer = answer; answerText = JSON.stringify(answer ?? null).slice(0, 1500); }
       } catch (error) {
         failed.set(group, error);
         if (error.signedOut || !error.status) stop = error;
@@ -374,7 +375,13 @@ async function flushTrakt({ quiet = false } = {}) {
     }
     // A title Trakt could not find keeps its old record, so nothing here is changed to match a send that went nowhere.
     const missing = traktNotFound(answers);
+    // Plays of titles Trakt could not find are not expected to be added.
+    const taken = parts.history.length && !failed.has('history') ? historyTaken(parts.history.filter(p => !missing.has(`${p.type === 'movie' ? 'movie' : 'tv'}:${p.ids.tmdb}`)), historyAnswer) : null;
     const gaveUp = new Set(failed.keys());
+    // Watch history Trakt did not add all of is not counted as sent: the record keeps Trakt's old count, so Settings
+    // can offer to send it again, and Trakt's answer is kept to show why.
+    const notLanded = new Set(gaveUp);
+    if (taken?.short) notLanded.add('history');
     let lost = 0;
     for (const { key, job, next, wait, groups } of jobs) {
       const e = state.entries[key];
@@ -382,12 +389,12 @@ async function flushTrakt({ quiet = false } = {}) {
       const stuck = [...groups].some(g => gaveUp.has(g));
       if (gone) { lost++; state.entries[key] = { ...e, traktNotFound: Date.now() }; }
       // The record keeps what reached Trakt, and only that, so the next send repeats only what failed.
-      else if (next && e) { const { traktNotFound: _, ...rest } = e; state.entries[key] = { ...rest, trakt: { ...traktLanded(e.trakt, next, gaveUp), at: Date.now() } }; }
+      else if (next && e) { const { traktNotFound: _, ...rest } = e; state.entries[key] = { ...rest, trakt: { ...traktLanded(e.trakt, next, notLanded), at: Date.now() } }; }
       // A whole series waits for its seasons; TMDB is asked for them so its episodes can go on the next try.
       if (wait && e && !e.seasons && !gone) state.entries[key] = { ...state.entries[key], needsDetails: true };
       if (state.traktOutbox[key] === job && (!wait || gone) && !stuck) delete state.traktOutbox[key];
     }
-    if (parts.history.length && !gaveUp.has('history')) state.traktLastSend = { at: Date.now(), episodes: sent.episodes, movies: sent.movies, missing: lost };
+    if (parts.history.length && !gaveUp.has('history')) state.traktLastSend = { at: Date.now(), ...taken, missing: lost, answer: taken?.short ? answerText : '' };
     // A limit Trakt reported stays in Settings until that group goes through.
     const limited = [...failed].filter(([, error]) => error.status === 420).map(([g]) => g);
     const newLimit = limited.filter(g => !(state.traktLimit?.groups || []).includes(g));
@@ -427,12 +434,16 @@ async function pullTrakt({ full = false } = {}) {
   const linked = Object.values(state.entries).filter(e => e.source === 'tmdb' && (e.kind === 'tv' || e.kind === 'movie'));
   // An empty answer while titles here were on Trakt is more likely a fault on Trakt's side than a cleared account.
   if (!items.size && linked.some(e => e.trakt && (e.trakt.ep || e.trakt.list || e.trakt.rating))) throw new Error('Trakt sent back an empty library, so nothing was changed here.');
-  for (const e of linked) {
+  for (let e of linked) {
     const it = items.get(`${e.kind}:${e.id}`);
     if (it) matched.add(`${e.kind}:${e.id}`);
+    // What this full read showed of the title's watch history, so Settings can tell when it did not reach Trakt.
+    const seen = traktView(it, e);
+    state.entries[e.key] = { ...state.entries[e.key], traktSeen: { ep: seen.ep, plays: seen.plays, at: Date.now() } };
     // A title Trakt sent nothing about is left as it is: a short or late answer must never undo what is here.
     if (!it) continue;
-    const view = traktView(it, e);
+    const view = seen;
+    e = state.entries[e.key];
     const pending = !!state.traktOutbox[e.key];
     const { entry, take, push } = fromTrakt(e, view, e.trakt, { pending });
     const { at, ...snap } = view;
@@ -505,6 +516,22 @@ async function finishTraktSignIn() {
 // Movies and shows here that Trakt has never had, sent once on request with the dates you finished them.
 const unsentToTrakt = () => Object.values(state.entries).filter(e => e.source === 'tmdb' && !e.trakt
   && (e.progress || e.score || e.status === 'PLANNING' || e.status === 'COMPLETED' || e.status === 'DROPPED' && e.kind === 'tv'));
+// Titles whose watch history did not reach Trakt go again, from what Trakt last showed, dated the day you finished them.
+function resendHistory() {
+  const list = historyBehind(Object.values(state.entries));
+  if (!list.length) return toast('Trakt already shows everything watched here.');
+  if (!confirm(`Send the watch history of ${list.length} title${list.length === 1 ? '' : 's'} to Trakt again? Episodes and movies Trakt does not show go into your Trakt history, dated the day you finished each title where there is one.`)) return;
+  for (const e of list) {
+    state.entries[e.key] = { ...e, trakt: { ...e.trakt, ep: e.traktSeen.ep, plays: e.traktSeen.plays, fresh: true } };
+    queueTrakt(e.key, 'save', state.entries[e.key]);
+  }
+  flushTrakt().then(() => {
+    const last = state.traktLastSend;
+    toast(last && !last.short ? `Trakt added ${last.episodes} episode${last.episodes === 1 ? '' : 's'} and ${last.movies} movie${last.movies === 1 ? '' : 's'}` : 'Trakt did not add all of it. Settings → Trakt shows Trakt’s answer.');
+    if ($('dialog').open) settings();
+  });
+}
+
 function sendAllToTrakt() {
   const list = unsentToTrakt();
   if (!list.length) return toast('Every movie and show here is already on Trakt.');
@@ -1597,7 +1624,8 @@ function traktSection(here) {
       + (state.traktLastSync ? `Last synced ${ago(state.traktLastSync)}.` : 'Not synced yet.') + (Object.keys(state.traktOutbox).length ? ` ${plural(Object.keys(state.traktOutbox).length, 'change')} waiting to go to Trakt.` : '')
       + (state.traktLastPull ? ` Last full read (${ago(state.traktLastPull.at)}): Trakt has ${plural(state.traktLastPull.shows, 'show')} and ${plural(state.traktLastPull.movies, 'movie')}; ${state.traktLastPull.here} already here, ${state.traktLastPull.added} added`
         + (state.traktLastPull.anime ? `, ${state.traktLastPull.anime} left out as anime` : '') + (state.traktLastPull.removedHere ? `, ${state.traktLastPull.removedHere} left out because you removed them here` : '') + '.' : '')
-      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): Trakt added ${plural(state.traktLastSend.episodes, 'episode')} and ${plural(state.traktLastSend.movies, 'movie')}${state.traktLastSend.missing ? `, and could not find ${plural(state.traktLastSend.missing, 'title')}` : ''}.` : '')
+      + (state.traktLastSend ? ` Last send (${ago(state.traktLastSend.at)}): ${state.traktLastSend.sentEpisodes !== undefined ? `Orrery sent ${plural(state.traktLastSend.sentEpisodes, 'episode')} and ${plural(state.traktLastSend.sentMovies, 'movie')}; ` : ''}Trakt added ${plural(state.traktLastSend.episodes, 'episode')} and ${plural(state.traktLastSend.movies, 'movie')}${state.traktLastSend.missing ? `, and could not find ${plural(state.traktLastSend.missing, 'title')}` : ''}.` : '')
+      + (historyBehind(Object.values(state.entries)).length ? ` ${plural(historyBehind(Object.values(state.entries)).length, 'title')} here ${historyBehind(Object.values(state.entries)).length === 1 ? 'has' : 'have'} more watched than Trakt showed at the last full read.` : '')
       + (state.traktLastError ? ` The last sync failed (${ago(state.traktLastError.at)}): ${state.traktLastError.message}` : '')
     : 'Sync your TV shows and movies with Trakt: watched episodes, ratings, your watchlist and dropped shows.';
   const line = h('p', { className: 'muted' }, lineText());
@@ -1607,6 +1635,7 @@ function traktSection(here) {
     + 'A free account’s watchlist holds 250 titles. Orrery keeps trying, and everything else still syncs.');
   if (traktOn()) {
     const unsent = unsentToTrakt().length;
+    const behind = historyBehind(Object.values(state.entries)).length;
     // Outside the settings form, so it saves by itself.
     const sending = h('div', { className: 'wide', onchange: event => { state.traktPush = event.target.checked; persist(); } },
       check('traktPush', 'Send my TV and movie changes to Trakt', state.traktPush));
@@ -1615,7 +1644,11 @@ function traktSection(here) {
       h('div', { className: 'row wrap' },
         h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = lineText(); } }, 'Sync now'),
         unsent > 0 && h('button', { onclick: sendAllToTrakt }, `Send ${unsent} title${unsent === 1 ? '' : 's'} Trakt does not have`),
-        h('button', { onclick: () => { traktSignOut('Signed out of Trakt.', true); closeDialog(); } }, 'Sign out')));
+        behind > 0 && h('button', { onclick: resendHistory }, `Send watch history again for ${behind} title${behind === 1 ? '' : 's'}`),
+        h('button', { onclick: () => { traktSignOut('Signed out of Trakt.', true); closeDialog(); } }, 'Sign out')),
+      state.traktLastSend?.answer && h('details', {}, h('summary', {}, 'Trakt’s answer to the last send'),
+        h('p', { className: 'muted' }, 'Trakt added less than Orrery sent. This is what Trakt answered; it holds only counts and TMDB numbers.'),
+        h('pre', { className: 'trakt-answer' }, state.traktLastSend.answer)));
   }
   const clientId = h('input', { value: state.traktClientId, placeholder: 'Client ID', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, 'aria-label': 'Trakt app Client ID' });
   return h('details', {}, h('summary', {}, 'Sign in with Trakt'), line,

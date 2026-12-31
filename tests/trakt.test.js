@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newEntry } from '../model.js';
-import { traktClientIdFrom, traktNotFound, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
+import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
 
 const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
 const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
@@ -286,4 +286,22 @@ test('A failed watch history send keeps the first-match dating; one that went dr
 test('Every part Trakt is sent belongs to one group', () => {
   for (const [part] of TRAKT_SENDS) assert.ok(traktGroup(part), part);
   assert.equal(Object.values(TRAKT_GROUPS).flat().length, TRAKT_SENDS.length);
+});
+
+test('A history send counts only what Trakt says it added', () => {
+  const parts = [{ type: 'episode' }, { type: 'episode' }, { type: 'movie' }];
+  assert.equal(historyTaken(parts, { added: { episodes: 2, movies: 1 } }).short, false);
+  assert.equal(historyTaken(parts, { added: { episodes: 0, movies: 0 } }).short, true);
+  assert.equal(historyTaken(parts, null).short, true);
+  assert.deepEqual(historyTaken(parts, { added: { episodes: 1, movies: 1 } }), { sentEpisodes: 2, sentMovies: 1, episodes: 1, movies: 1, short: true });
+});
+
+test('Titles with more watched here than Trakt showed are found', () => {
+  const snap = { ep: 10, plays: 0, rating: 0, list: false, drop: false };
+  const behind = tv({ status: 'COMPLETED', progress: 10, trakt: snap, traktSeen: { ep: 0, plays: 0 } });
+  const even = tv({ key: 'tmdb:tv:2', id: 2, status: 'COMPLETED', progress: 10, trakt: snap, traktSeen: { ep: 10, plays: 0 } });
+  const unread = tv({ key: 'tmdb:tv:3', id: 3, status: 'COMPLETED', progress: 10, trakt: snap });
+  const again = tv({ key: 'tmdb:tv:4', id: 4, status: 'REPEATING', progress: 2, trakt: snap, traktSeen: { ep: 0, plays: 0 } });
+  const movie = film({ status: 'COMPLETED', progress: 1, trakt: { ...snap, ep: 1, plays: 1 }, traktSeen: { ep: 0, plays: 0 } });
+  assert.deepEqual(historyBehind([behind, even, unread, again, movie]).map(e => e.key), ['tmdb:tv:1', 'tmdb:movie:7']);
 });

@@ -618,3 +618,6 @@ main { min-height:calc(100dvh - var(--header-h, 60px)); }
   dialog:has(.status-field) > form.fields { grid-column:2; margin-top:0 !important; }
   dialog:has(.status-field) > .about > img, dialog:has(.status-field) > .about > .nocover { width:64px; }
 }
+
+/* Trakt's answer, shown as sent, wrapping so it fits a phone. */
+.trakt-answer { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:240px; overflow:auto; background:var(--raised); padding:8px; border-radius:8px; }

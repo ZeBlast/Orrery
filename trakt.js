@@ -335,6 +335,22 @@ export function traktNotFound(answers) {
   return out;
 }
 
+// How much of a watch-history send Trakt says it added. Trakt answers 201 even when it adds nothing, so a send
+// only counts as landed when Trakt added as many plays as were sent.
+export function historyTaken(parts, answer) {
+  const sentEpisodes = parts.filter(p => p.type === 'episode').length, sentMovies = parts.filter(p => p.type === 'movie').length;
+  const episodes = answer?.added?.episodes || 0, movies = answer?.added?.movies || 0;
+  return { sentEpisodes, sentMovies, episodes, movies, short: episodes < sentEpisodes || movies < sentMovies };
+}
+
+// Titles here with more watched than Trakt showed at the last full read: their watch history did not reach Trakt.
+export function historyBehind(entries) {
+  return entries.filter(e => e.source === 'tmdb' && e.trakt && e.traktSeen && e.status !== 'REPEATING' && (() => {
+    const mine = localView(e, e.trakt);
+    return e.kind === 'movie' ? mine.plays > e.traktSeen.plays : mine.ep > e.traktSeen.ep;
+  })());
+}
+
 export const TRAKT_SENDS = [
   ['unhistory', '/sync/history/remove'], ['history', '/sync/history'], ['unrate', '/sync/ratings/remove'], ['rate', '/sync/ratings'],
   ['unlist', '/sync/watchlist/remove'], ['list', '/sync/watchlist'], ['undrop', '/users/hidden/dropped/remove'], ['drop', '/users/hidden/dropped']
