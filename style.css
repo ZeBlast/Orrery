@@ -621,3 +621,8 @@ main { min-height:calc(100dvh - var(--header-h, 60px)); }
 
 /* Trakt's answer, shown as sent, wrapping so it fits a phone. */
 .trakt-answer { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:240px; overflow:auto; background:var(--raised); padding:8px; border-radius:8px; }
+
+/* Paused or Dropped titles that stay on this device because their Trakt list is off. */
+.local-note { margin:4px 0 10px; padding:8px 12px; border-radius:10px; font-size:13px; color:var(--muted); background:color-mix(in srgb, var(--tone, var(--paused)) 10%, transparent); border:1px dashed color-mix(in srgb, var(--tone, var(--paused)) 45%, transparent); }
+.local-note.dropped { --tone:var(--dropped); }
+.status-field .local-note { margin:8px 0 0; }

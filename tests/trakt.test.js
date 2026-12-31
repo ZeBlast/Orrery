@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newEntry } from '../model.js';
-import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
+import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktLibrary, traktView, localView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons, statusListKeys, statusListPlan, withStatusList, statusListBody, onStatusList, traktChanges, traktRemoval, traktBody, traktRating, traktSignInUrl, EMPTY, traktLanded, traktGroupsOf, traktGroup, TRAKT_SENDS, TRAKT_GROUPS } from '../trakt.js';
 
 const show = (tmdb, extra = {}) => ({ title: 'Show', year: 2020, ids: { trakt: tmdb + 1000, tmdb }, ...extra });
 const movie = (tmdb, extra = {}) => ({ title: 'Film', year: 2021, ids: { trakt: tmdb + 2000, tmdb }, ...extra });
@@ -355,4 +355,42 @@ test('A show on Trakt with more than one season comes in as one title per season
   assert.equal(entriesFromTrakt(it, 'POINT_10', { perSeason: false })[0].key, 'tmdb:tv:8');
   const one = traktLibrary({ history: [ep(1, 1)] }).get('tv:8');
   assert.deepEqual(entriesFromTrakt(one, 'POINT_10').map(e => e.key), ['tmdb:tv:8']);
+});
+
+test('A Paused or Dropped list on Trakt is read as movies, whole shows and seasons', () => {
+  const keys = statusListKeys([
+    { type: 'movie', movie: { ids: { tmdb: 7 } } }, { type: 'show', show: { ids: { tmdb: 8 } } },
+    { type: 'season', show: { ids: { tmdb: 9 } }, season: { number: 2 } }, { type: 'episode', show: { ids: { tmdb: 10 } } }]);
+  assert.deepEqual([...keys].sort(), ['movie:7', 'tv:8', 'tv:9:s2']);
+  assert.ok(onStatusList(keys, { kind: 'tv', id: 8, season: 3 }), 'a season of a whole show on the list');
+  assert.ok(onStatusList(keys, { kind: 'tv', id: 9, season: 2 }));
+  assert.ok(!onStatusList(keys, { kind: 'tv', id: 9, season: 1 }));
+  assert.ok(!onStatusList(keys, { kind: 'tv', id: 9, season: null }));
+});
+
+test('Paused syncs through the list: a change on one side is taken, and this device wins a clash', () => {
+  const e = (key, status, was, extra = {}) => ({ key, kind: 'tv', id: Number(key.split(':')[2]), season: null, status, progress: 3, total: 10, ...(was !== undefined && { traktLists: { paused: was } }), ...extra });
+  const keys = new Set(['tv:1', 'tv:3', 'tv:5']);
+  const plan = statusListPlan([
+    e('tmdb:tv:1', 'CURRENT'),          // first sync, paused on another device: take it
+    e('tmdb:tv:2', 'PAUSED'),           // first sync, paused here only: add
+    e('tmdb:tv:3', 'CURRENT', false),   // added on Trakt since: take it
+    e('tmdb:tv:4', 'CURRENT', true),    // taken off Trakt since, still Paused here? no: here was resumed
+    e('tmdb:tv:5', 'CURRENT', true),    // resumed here: take it off the list
+    e('tmdb:tv:6', 'PAUSED', true)      // taken off Trakt (resumed elsewhere), not changed here: resume here
+  ], 'paused', keys);
+  assert.deepEqual(plan.take, [['tmdb:tv:1', true], ['tmdb:tv:3', true], ['tmdb:tv:6', false]]);
+  assert.deepEqual(plan.add.map(x => x.key), ['tmdb:tv:2']);
+  assert.deepEqual(plan.remove.map(x => x.key), ['tmdb:tv:4', 'tmdb:tv:5']);
+  assert.equal(withStatusList({ status: 'CURRENT', progress: 2 }, 'paused', true).status, 'PAUSED');
+  assert.equal(withStatusList({ status: 'PAUSED', progress: 2, total: 5 }, 'paused', false).status, 'CURRENT');
+  assert.equal(withStatusList({ status: 'PAUSED', progress: 0 }, 'paused', false).status, 'PLANNING');
+  assert.equal(withStatusList({ status: 'DROPPED', progress: 5, total: 5 }, 'dropped', false).status, 'COMPLETED');
+  assert.equal(withStatusList({ status: 'COMPLETED', progress: 5 }, 'paused', false).status, 'COMPLETED');
+});
+
+test('Titles go to a list as movies, whole shows and seasons under their show', () => {
+  assert.deepEqual(statusListBody([
+    { kind: 'movie', id: 7 }, { kind: 'tv', id: 8, season: null }, { kind: 'tv', id: 9, season: 1 }, { kind: 'tv', id: 9, season: 2 }]),
+    { movies: [{ ids: { tmdb: 7 } }], shows: [{ ids: { tmdb: 8 } }, { ids: { tmdb: 9 }, seasons: [{ number: 1 }, { number: 2 }] }] });
 });

@@ -2,7 +2,7 @@ import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntr
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
-import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons,
+import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons, STATUS_LISTS, statusListKeys, statusListPlan, withStatusList, statusListBody, listKey as traktListKey, readList,
   traktChanges, traktRemoval, traktBody, TRAKT_SENDS, traktGroup, traktGroupsOf, traktLanded } from './trakt.js';
 import { startSky } from './sky.js';
 import { load, save } from './store.js';
@@ -11,7 +11,7 @@ const $ = id => document.getElementById(id);
 const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
   anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
   // Trakt, for TV and movies: the app ID, the sign-in, and changes waiting to go.
-  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktSeasons: true, traktSplitDone: false, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
+  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktSeasons: true, traktSplitDone: false, traktLists: {}, traktListKeys: {}, traktListLimit: null, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
   // New-episode alerts, and from when they count.
   episodeAlerts: false, episodeAlertsSince: 0,
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
@@ -317,6 +317,7 @@ function queueTrakt(key, op, e, history = false) {
     // Watch history goes only when you chose it in the removal window.
     state.traktOutbox[key] = { op, kind: e.kind, id: e.id, season: e.season ?? null, snap: e.trakt, history: history === true, at: Date.now() };
   } else state.traktOutbox[key] = { op };
+  if (Object.keys(STATUS_LISTS).some(statusListOn)) statusListsSoon();
   clearTimeout(traktTimer);
   traktTimer = setTimeout(() => flushTrakt(), op === 'delete' ? 10e3 : 2e3);
 }
@@ -332,6 +333,96 @@ async function traktAccess() {
   return state.traktToken.access;
 }
 const traktCall = async (method, path, body) => trakt(state.traktClientId, await traktAccess(), method, path, body);
+
+// ---- Paused and Dropped through private Trakt lists, each turned on in Settings → Trakt ----
+const statusListOn = name => traktOn() && !!state.traktLists?.[name]?.on && !!state.traktLists[name].id;
+// A title whose status stays on this device: Paused, or Dropped where Trakt's own drop (whole shows only) does not reach.
+function staysHere(e) {
+  if (!traktOn() || e.source !== 'tmdb' || (e.kind !== 'tv' && e.kind !== 'movie')) return null;
+  if (e.status === 'PAUSED' && !statusListOn('paused')) return 'paused';
+  if (e.status === 'DROPPED' && !statusListOn('dropped') && (e.kind === 'movie' || (e.season !== null && e.season !== undefined))) return 'dropped';
+  return null;
+}
+const STAYS_WORDS = {
+  paused: 'Paused stays on this device. Turn on Sync Paused in Settings → Trakt to see it on your other devices.',
+  dropped: 'Dropped stays on this device for movies and single seasons. Turn on Sync Dropped in Settings → Trakt to see it on your other devices.'
+};
+let listsBusy = false;
+// Takes what changed on the lists into titles here and sends what changed here. `fresh` reads the lists from Trakt;
+// otherwise what they held at the last read is used, since nothing on Trakt has changed since.
+async function syncStatusLists(fresh = false) {
+  if (listsBusy || !traktOn()) return;
+  listsBusy = true;
+  try {
+    for (const name of Object.keys(STATUS_LISTS)) {
+      if (!statusListOn(name)) continue;
+      const { id } = state.traktLists[name], { label } = STATUS_LISTS[name];
+      let keys;
+      if (fresh || !state.traktListKeys?.[name]) {
+        try { keys = statusListKeys(await readList(path => traktCall('GET', path), id)); }
+        catch (error) {
+          if (error.status !== 404) throw error;
+          state.traktLists = { ...state.traktLists, [name]: { on: false, id: null } };
+          state.traktLastError = { at: Date.now(), message: `Your “${STATUS_LISTS[name].name}” list is gone from Trakt, so Sync ${label} is off.` };
+          continue;
+        }
+      } else keys = new Set(state.traktListKeys[name]);
+      const entries = Object.values(state.entries).filter(e => e.source === 'tmdb' && (e.kind === 'tv' || e.kind === 'movie'));
+      const plan = statusListPlan(entries, name, keys);
+      for (const [key, on] of plan.take) state.entries[key] = withStatusList(state.entries[key], name, on);
+      const sent = new Set();
+      for (const [list, path] of [[plan.add, `/users/me/lists/${id}/items`], [plan.remove, `/users/me/lists/${id}/items/remove`]]) {
+        if (!list.length) continue;
+        try {
+          await traktCall('POST', path, statusListBody(list));
+          for (const e of list) { list === plan.add ? keys.add(traktListKey(e)) : keys.delete(traktListKey(e)); sent.add(e.key); }
+        } catch (error) {
+          if (error.status !== 420) throw error;
+          state.traktLastError = { at: Date.now(), message: `Your “${STATUS_LISTS[name].name}” list on Trakt is full, so some ${label} titles were not added. Trakt VIP raises the limit.` };
+        }
+      }
+      const unsent = new Set([...plan.add, ...plan.remove].map(e => e.key).filter(k => !sent.has(k)));
+      for (const [key, final] of plan.snap) if (!unsent.has(key) && state.entries[key])
+        state.entries[key] = { ...state.entries[key], traktLists: { ...state.entries[key].traktLists, [name]: final } };
+      state.traktListKeys = { ...state.traktListKeys, [name]: [...keys] };
+    }
+  } finally { listsBusy = false; }
+}
+let listsTimer = null;
+const statusListsSoon = () => { clearTimeout(listsTimer); listsTimer = setTimeout(() => syncStatusLists().then(persist).catch(() => {}), 4e3); };
+
+// Turning one on finds Orrery's list on your Trakt account, or makes it (private), then syncs it in full.
+async function setStatusList(name, on) {
+  const { label } = STATUS_LISTS[name];
+  for (const e of Object.values(state.entries)) if (e.traktLists && name in e.traktLists) {
+    const { [name]: _, ...rest } = e.traktLists;
+    state.entries[e.key] = { ...e, traktLists: rest };
+  }
+  const { [name]: __, ...cache } = state.traktListKeys || {};
+  state.traktListKeys = cache;
+  if (!on) { state.traktLists = { ...state.traktLists, [name]: { ...state.traktLists?.[name], on: false } }; await persist(); render(); return true; }
+  try {
+    const settings = await traktCall('GET', '/users/settings').catch(() => null);
+    if (settings?.limits?.list) state.traktListLimit = settings.limits.list;
+    const lists = await traktCall('GET', '/users/me/lists') || [];
+    let list = lists.find(l => l.name === STATUS_LISTS[name].name);
+    if (!list) list = await traktCall('POST', '/users/me/lists', { name: STATUS_LISTS[name].name, privacy: 'private', allow_comments: false,
+      description: `Kept by Orrery so your ${label} titles show up on all your devices. Orrery adds and removes titles here.` });
+    if (!list?.ids?.trakt) throw new Error('Trakt did not say which list it made.');
+    state.traktLists = { ...state.traktLists, [name]: { on: true, id: list.ids.trakt } };
+    await syncStatusLists(true);
+    await persist();
+    render();
+    toast(`${label} now syncs through your private “${STATUS_LISTS[name].name}” list on Trakt.`);
+    return true;
+  } catch (error) {
+    state.traktLists = { ...state.traktLists, [name]: { ...state.traktLists?.[name], on: false } };
+    await persist();
+    toast(error.status === 420 ? `Trakt has no room for another list on your account${state.traktListLimit ? ` (it allows ${state.traktListLimit.count})` : ''}, so ${label} was not turned on. Removing a list on Trakt or Trakt VIP makes room.`
+      : `Could not turn on Sync ${label}: ${error.message}`);
+    return false;
+  }
+}
 
 async function flushTrakt({ quiet = false } = {}) {
   if (traktFlushing || !traktOn() || !Object.keys(state.traktOutbox).length) return true;
@@ -428,7 +519,7 @@ async function pullTrakt({ full = false } = {}) {
   const mark = JSON.stringify(activity?.all ?? activity);
   // Trakt says when anything in your account last changed, so an unchanged account needs no full read by itself.
   // Sync now always reads everything, so a device that missed something catches up.
-  if (!full && mark === state.traktActivity && state.traktLastSync) { state.traktLastSync = Date.now(); return { added: 0, changed: 0 }; }
+  if (!full && mark === state.traktActivity && state.traktLastSync) { await syncStatusLists(); state.traktLastSync = Date.now(); return { added: 0, changed: 0 }; }
   const items = traktLibrary(await readTrakt(path => traktCall('GET', path)));
   const count = { added: 0, changed: 0 };
   const matched = new Set();
@@ -489,6 +580,7 @@ async function pullTrakt({ full = false } = {}) {
   }
   report.added = count.added;
   Object.assign(state, { traktActivity: mark, traktLastSync: Date.now(), traktLastPull: report, traktLastError: null });
+  await syncStatusLists(true);
   if (count.added || details) refreshTmdb();
   return count;
 }
@@ -983,6 +1075,14 @@ function render() {
   $('empty').hidden = all.length > 0;
   $('none').hidden = !all.length || visible.length > 0;
   }
+  // In Paused or Dropped, a note when some of those titles stay on this device because their Trakt list is off.
+  const here = filter.status && !filter.home && !filter.friends ? visible.filter(e => staysHere(e)).length : 0;
+  const which = filter.status === 'PAUSED' ? 'paused' : filter.status === 'DROPPED' ? 'dropped' : null;
+  $('localNote').hidden = !here || !which;
+  if (here && which) {
+    $('localNote').className = `local-note ${which}`;
+    $('localNote').textContent = `${here === visible.length ? (here === 1 ? 'This title stays' : 'These titles stay') : `${here} of these stay`} on this device: ${which === 'paused' ? 'Trakt has no Paused' : 'Trakt drops only whole shows'}. Turn on Sync ${statusLabel(filter.status, filter.kind)} in Settings → Trakt to see ${here === 1 ? 'it' : 'them'} on your other devices.`;
+  }
   const plain = !filter.query.trim() && !filter.genres.length && !filter.year && !filter.country;
   $('none').textContent = !plain ? 'Nothing here matches. Try another search or filter.'
     : filter.status === 'CURRENT' ? `Nothing you're ${filter.kind === 'manga' ? 'reading' : 'watching'} right now. Swipe over to Planning to start something, or add a title.`
@@ -1101,9 +1201,25 @@ const TONE = { DROPPED: 'dropped', PAUSED: 'paused', PLANNING: 'planning', CURRE
 
 // Status as a slider: tap a stop or drag the dot along, and it settles on the nearest stop when let go.
 // The choice lands in a hidden field, so auto-fill reacts to it as to any other change. A dropdown can be picked in Settings.
+// A line under the status when the one picked stays on this device, kept up to date as you pick another.
+function stayNote(e, input) {
+  const note = h('p', { className: 'local-note', hidden: true });
+  const show = () => {
+    const which = staysHere({ ...e, status: input.value });
+    note.hidden = !which;
+    if (which) { note.className = `local-note ${which}`; note.textContent = STAYS_WORDS[which]; }
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('change', show);
+  show();
+  return note;
+}
+
 function statusPicker(e) {
-  if (state.statusPicker === 'menu')
-    return field('Status', h('select', { name: 'status' }, options(SLIDER_ORDER.map(st => [st, statusLabel(st, e.kind)]), e.status)), true);
+  if (state.statusPicker === 'menu') {
+    const select = h('select', { name: 'status' }, options(SLIDER_ORDER.map(st => [st, statusLabel(st, e.kind)]), e.status));
+    return h('div', { className: 'wide status-field' }, field('Status', select, true), stayNote(e, select));
+  }
   const input = h('input', { type: 'hidden', name: 'status', value: e.status });
   const last = SLIDER_ORDER.length - 1;
   // Rewatching and Rereading shorten on narrow phones, where six full names do not fit side by side.
@@ -1166,7 +1282,7 @@ function statusPicker(e) {
     choose(to);
   });
   slider.show();
-  return h('div', { className: 'wide status-field' }, input, slider);
+  return h('div', { className: 'wide status-field' }, input, slider, stayNote(e, input));
 }
 
 // What the title is, set out in short labelled lines for the top of the editor.
@@ -1664,8 +1780,23 @@ function traktSection(here) {
       check('traktPush', 'Send my TV and movie changes to Trakt', state.traktPush));
     const seasonsBox = h('div', { className: 'wide', onchange: event => { state.traktSeasons = event.target.checked; persist(); } },
       check('traktSeasons', 'Bring in shows from Trakt as one title per season', state.traktSeasons !== false));
-    return h('div', {}, line, limit, sending, seasonsBox,
-      h('p', { className: 'muted' }, 'Trakt has no Paused or Rewatching, so those stay in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
+    // Trakt has no Paused, and drops only whole shows, so these two each keep a private list on your Trakt account.
+    const listBox = name => {
+      const { label, name: listName } = STATUS_LISTS[name], on = statusListOn(name);
+      const count = Object.values(state.entries).filter(e => staysHere(e) === name).length;
+      const note = h('p', { className: on ? 'muted' : `local-note ${name}` }, on
+        ? `On: ${label} titles sync through your private “${listName}” list on Trakt.`
+        : `Off: ${count ? `${count} ${label} title${count === 1 ? '' : 's'} here stay${count === 1 ? 's' : ''} on this device` : `${label} titles stay on this device`}${name === 'dropped' ? ' (whole shows already sync through Trakt’s own drop)' : ''}. Turning it on keeps a private “${listName}” list on your Trakt account${state.traktListLimit ? `, which allows ${state.traktListLimit.count} lists` : ', and free accounts get only a few lists'}.`);
+      return h('div', { className: 'wide', onchange: async event => {
+        const box = event.target; box.disabled = true;
+        const ok = await setStatusList(name, box.checked);
+        box.disabled = false;
+        if (!ok) box.checked = false;
+        if ($('dialog').open) settings();
+      } }, check(`traktList-${name}`, `Sync ${label} with my other devices`, on), note);
+    };
+    return h('div', {}, line, limit, sending, seasonsBox, listBox('paused'), listBox('dropped'),
+      h('p', { className: 'muted' }, 'Trakt has no Rewatching, so that stays in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
       h('div', { className: 'row wrap' },
         h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = lineText(); } }, 'Sync now'),
         unsent > 0 && h('button', { onclick: sendAllToTrakt }, `Send ${unsent} title${unsent === 1 ? '' : 's'} Trakt does not have`),
@@ -1802,8 +1933,8 @@ function settings() {
       h('button', { className: 'danger', onclick: () => {
         if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList or Trakt.')) return;
         // Keys and the AniList sign-in are settings, not part of the library.
-        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons } = state;
-        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons };
+        const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists } = state;
+        state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists };
         filter.list = '';
         persist();
         render();
@@ -1884,9 +2015,9 @@ async function restore(file) {
     if (data.version !== 1 || typeof data.entries !== 'object') throw new Error();
     if (!confirm(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`)) return;
     const entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(newEntry(e))]));
-    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons } = state;
+    const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists } = state;
     state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {},
-      traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktOutbox: {}, traktActivity: '' };
+      traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists, traktOutbox: {}, traktActivity: '' };
     persist();
     render();
     closeDialog();

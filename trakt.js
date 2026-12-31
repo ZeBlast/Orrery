@@ -410,3 +410,72 @@ export function traktLanded(snap, next, failed) {
   if (!failed.has('history')) delete out.fresh;
   return out;
 }
+
+// ---- Paused and Dropped, which Trakt has no place for, kept in private Trakt lists that Orrery looks after ----
+export const STATUS_LISTS = {
+  paused: { status: 'PAUSED', name: 'Orrery: Paused', label: 'Paused' },
+  dropped: { status: 'DROPPED', name: 'Orrery: Dropped', label: 'Dropped' }
+};
+
+// The titles on one of those lists, as movie:ID, tv:ID (a whole show) and tv:ID:sN (one season).
+export function statusListKeys(rows = []) {
+  const out = new Set();
+  for (const r of rows) {
+    if (r.type === 'movie' && r.movie?.ids?.tmdb) out.add(`movie:${r.movie.ids.tmdb}`);
+    else if (r.type === 'show' && r.show?.ids?.tmdb) out.add(`tv:${r.show.ids.tmdb}`);
+    else if (r.type === 'season' && r.show?.ids?.tmdb && r.season) out.add(`tv:${r.show.ids.tmdb}:s${r.season.number}`);
+  }
+  return out;
+}
+export const listKey = e => e.kind === 'movie' ? `movie:${e.id}` : e.season === null || e.season === undefined ? `tv:${e.id}` : `tv:${e.id}:s${e.season}`;
+// Whether a title here is on the list: a season counts when it or its whole show is there, a whole show when it is.
+export const onStatusList = (keys, e) => keys.has(listKey(e)) || (e.kind === 'tv' && e.season !== null && e.season !== undefined && keys.has(`tv:${e.id}`));
+
+// What to do for each title, given what the list holds now (`keys`) and what it held for that title at the last
+// sync (e.traktLists[name]). A change on one side only is taken from that side; changed on both, this device wins.
+// Returns titles to set or clear the status on here, and titles to add to or take off the list.
+export function statusListPlan(entries, name, keys) {
+  const { status } = STATUS_LISTS[name];
+  const plan = { take: [], add: [], remove: [], snap: [] };
+  for (const e of entries) {
+    const mine = e.status === status, theirs = onStatusList(keys, e), was = e.traktLists?.[name];
+    let final = mine;
+    if (was === undefined) {
+      if (theirs && !mine) { plan.take.push([e.key, true]); final = true; }
+      else if (mine && !theirs) plan.add.push(e);
+    } else if (mine !== was) (mine ? plan.add : plan.remove).push(e);
+    else if (theirs !== was) { plan.take.push([e.key, theirs]); final = theirs; }
+    if (final !== was) plan.snap.push([e.key, final]);
+  }
+  return plan;
+}
+
+// The status a title takes when another device sets or clears Paused or Dropped on it.
+export function withStatusList(e, name, on) {
+  const { status } = STATUS_LISTS[name];
+  if (on) return e.status === status ? e : { ...e, status };
+  if (e.status !== status) return e;
+  return { ...e, status: !e.progress ? 'PLANNING' : e.total && e.progress >= e.total ? 'COMPLETED' : 'CURRENT' };
+}
+
+// The request body that adds titles to a list or takes them off: movies, whole shows, and seasons under their show.
+export function statusListBody(entries) {
+  const movies = [], shows = new Map();
+  for (const e of entries) {
+    if (e.kind === 'movie') { movies.push({ ids: { tmdb: e.id } }); continue; }
+    if (!shows.has(e.id)) shows.set(e.id, { ids: { tmdb: e.id } });
+    const show = shows.get(e.id);
+    if (e.season !== null && e.season !== undefined) (show.seasons ||= []).push({ number: e.season });
+    else show.whole = true;
+  }
+  const out = [];
+  for (const s of shows.values()) {
+    const { whole, ...rest } = s;
+    if (whole) out.push({ ids: rest.ids });
+    if (rest.seasons) out.push(rest);
+  }
+  return { ...(movies.length && { movies }), ...(out.length && { shows: out }) };
+}
+
+// Everything on one of your Trakt lists, page by page.
+export const readList = (get, id) => pages(get, `/users/me/lists/${id}/items/movie,show,season`);
