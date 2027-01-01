@@ -679,3 +679,4 @@ button.link { background:none; border:0; padding:0; min-height:0; color:var(--ac
 .ask-text label { display:flex; flex-direction:column; gap:6px; margin-bottom:12px; }
 #results .card:has(.open:focus-visible) { outline:3px solid var(--accent); outline-offset:3px; }
 #results .card .open:focus-visible { outline:none; }
+.columns:has(> div:nth-child(12)) { grid-template-columns:repeat(12,1fr); gap:4px; }
