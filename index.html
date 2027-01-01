@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Orrery</title>
 <script>try { document.documentElement.dataset.theme = localStorage.getItem('shelf-theme') || 'dark'; } catch { document.documentElement.dataset.theme = 'dark'; }</script>
 <meta name="description" content="Track anime, manga, TV shows and movies in one list.">
@@ -19,10 +19,11 @@
   <h1><img src="icon.svg" alt="" width="34" height="34">Orrery</h1>
   <nav id="kinds" aria-label="Type"></nav>
   <div class="row actions-bar">
-    <button id="add" class="primary" title="Add a title (N)">Add title</button>
+    <button id="add" class="primary" title="Add a title (N)" aria-label="Add title"><svg class="plus" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><span class="add-label">Add title</span></button>
     <button id="import">Import<span class="long"> AniList</span></button>
     <button id="stats">Stats</button>
     <button id="settings">Settings</button>
+    <button id="menu" type="button" aria-label="More" title="Sync, Stats and Settings"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg></button>
   </div>
 </header>
 <main>

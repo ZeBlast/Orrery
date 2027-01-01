@@ -12,7 +12,7 @@ test('Alerts: a new episode of something you watch, once', () => {
   const entries = { 'anilist:1': anime(1) };
   const events = [{ key: 'anilist:1', episode: 4, label: 'Episode 4', at: now - 3600e3 }];
   const first = pick(entries, events, {}, 0, now);
-  assert.deepEqual(first.alerts, [{ title: 'Anime 1', body: 'Episode 4 is out', tag: 'orrery-anilist:1' }]);
+  assert.deepEqual(first.alerts, [{ title: 'Anime 1', body: 'Episode 4 is out', tag: 'orrery-anilist:1', key: 'anilist:1' }]);
   assert.deepEqual(pick(entries, events, first.seen, 0, now).alerts, [], 'not twice');
 });
 

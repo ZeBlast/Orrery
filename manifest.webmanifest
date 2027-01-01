@@ -8,7 +8,14 @@
   "background_color": "#070a18",
   "theme_color": "#10152b",
   "icons": [
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png", "purpose": "any" },
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "Add a title", "short_name": "Add", "url": "./?do=add", "icons": [{ "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }] },
+    { "name": "Watching", "url": "./?list=CURRENT", "icons": [{ "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }] },
+    { "name": "Search my list", "short_name": "Search", "url": "./?do=search", "icons": [{ "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }] }
   ]
 }

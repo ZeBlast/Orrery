@@ -10,7 +10,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm test
+      # Phones open Orrery from their saved copy and take a new version only when the CACHE name in sw.js changes, so a
+      # push that changes the app without raising it would leave phones on the old copy.
+      - name: The saved-copy version in sw.js goes up with the app
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          git cat-file -e "$BEFORE" 2>/dev/null || exit 0
+          changed=$(git diff --name-only "$BEFORE" "$AFTER" -- index.html style.css manifest.webmanifest fonts '*.js' ':!tests' ':!sw.js' ':!.github')
+          if [ -n "$changed" ] && ! git diff "$BEFORE" "$AFTER" -- sw.js | grep -q '^+const CACHE'; then
+            echo "These changed: $changed"
+            echo "Raise CACHE in sw.js too, or installed copies keep the old version."
+            exit 1
+          fi

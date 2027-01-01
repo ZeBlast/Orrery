@@ -74,7 +74,7 @@
     const found = [...best.values()].sort((a, b) => b.at - a.at).map(ev => ({ key: ev.key, title: entries[ev.key].title, label: ev.label }));
     const alerts = found.length > 3
       ? [{ title: `${found.length} new episodes`, body: found.map(f => `${f.title} (${f.label})`).join(', '), tag: 'orrery-episodes' }]
-      : found.map(f => ({ title: f.title, body: `${f.label} is out`, tag: `orrery-${f.key}` }));
+      : found.map(f => ({ title: f.title, body: `${f.label} is out`, tag: `orrery-${f.key}`, key: f.key }));
     return { alerts, seen: next };
   }
 

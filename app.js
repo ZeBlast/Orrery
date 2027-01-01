@@ -53,6 +53,10 @@ try {
 } catch { /* start with everything shown */ }
 // On a phone Orrery always opens on Watching; the type, sort and order are remembered.
 if (matchMedia('(max-width:700px)').matches) Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false, home: false });
+// Shortcuts on the home-screen icon and taps on new-episode alerts open Orrery with ?do=add, ?do=search, ?list=CURRENT
+// or ?open=<title>. They are read once here; the address is tidied after sign-ins have read theirs.
+const launchAsk = new URLSearchParams(location.search);
+if (launchAsk.get('list') === 'CURRENT') Object.assign(filter, { kind: '', status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false, home: false, query: '' });
 
 // Re-fetches ageing movie and TV details, and drops any that cannot be renewed in time.
 let refreshing = false;
@@ -124,7 +128,7 @@ function toast(text, actions = []) {
 // Asks the browser not to clear the library when it is short of space.
 const keepStorage = () => navigator.storage?.persist?.().catch(() => {});
 
-const persist = () => save(state).then(keepStorage).catch(() => toast('Could not save. Your browser is blocking or has run out of storage. Back up to a file now.'));
+const persist = () => save(state).then(keepStorage).catch(() => toast('Could not save. Your browser is blocking or has run out of storage. Back up to a file now.')).finally(syncMark);
 
 // `keep` names dates you cleared on purpose, which stay empty instead of being filled in with today.
 const keepEmpty = (entry, keep = []) => { for (const f of keep) entry[f] = ''; return entry; };
@@ -182,6 +186,8 @@ function quickMenu(key) {
     h('div', { className: 'chips status-chips' }, STATUSES.map(st => h('button', {
       'aria-pressed': String(e.status === st), onclick: () => e.status !== st && pick({ status: st })
     }, statusLabel(st, e.kind)))),
+    h('p', { className: 'label quick-label' }, 'Score'),
+    scoreChips(key, 'quick-score'),
     h('div', { className: 'row sheet-actions' },
       h('button', { onclick: () => editor(key) }, 'Edit details'),
       h('button', { className: 'danger', onclick: () => { closeDialog(); remove(key); } }, 'Remove')));
@@ -249,6 +255,7 @@ function queue(key, op, { entry, fav = false, history = false } = {}) {
 async function flushOutbox({ quiet = false } = {}) {
   if (flushing || !signedIn() || !Object.keys(state.outbox).length) return true;
   flushing = true;
+  syncMark();
   let failed = 0, later = false;
   for (const [key, job] of Object.entries(state.outbox)) {
     if (job.op === 'delete' && Date.now() - job.at < 9e3) { later = true; continue; }
@@ -427,6 +434,7 @@ async function setStatusList(name, on) {
 async function flushTrakt({ quiet = false } = {}) {
   if (traktFlushing || !traktOn() || !Object.keys(state.traktOutbox).length) return true;
   traktFlushing = true;
+  syncMark();
   const jobs = [], parts = Object.fromEntries(TRAKT_SENDS.map(([k]) => [k, []]));
   let later = false;
   for (const [key, job] of Object.entries(state.traktOutbox)) {
@@ -672,7 +680,27 @@ async function refreshAnime() {
 }
 
 // Posters load as they come into view and decode off the main thread; the size is known up front, so nothing jumps.
-const cover = e => e.cover ? h('img', { src: e.cover, alt: '', loading: 'lazy', decoding: 'async', width: 230, height: 345 }) : h('div', { className: 'nocover' }, e.title);
+// Posters on a phone's dense screen: the browser picks AniList's extra large cover or TMDB's w500 where the normal one
+// would look soft, and keeps the normal one where it is sharp enough. A bigger copy that fails falls back to it.
+const POSTER_SIZES = { grid: '(max-width:700px) 50vw, 200px', compact: '(max-width:700px) 33vw, 130px' };
+function posterSet(url) {
+  const ani = url.match(/\/cover\/(medium|large)\//);
+  if (ani) return `${url} ${ani[1] === 'large' ? 230 : 100}w, ${url.replace(ani[0], '/cover/extraLarge/')} 460w`;
+  const tmdb = url.match(/\/t\/p\/w(\d+)\//);
+  if (tmdb && Number(tmdb[1]) < 500) return `${url} ${tmdb[1]}w, ${url.replace(tmdb[0], '/t/p/w500/')} 500w`;
+  return '';
+}
+const cover = (e, sizes) => {
+  if (!e.cover) return h('div', { className: 'nocover' }, e.title);
+  const img = h('img', { src: e.cover, alt: '', loading: 'lazy', decoding: 'async', width: 230, height: 345 });
+  const set = sizes && posterSet(e.cover);
+  if (set) {
+    img.sizes = sizes;
+    img.srcset = set;
+    img.onerror = () => { if (img.srcset) { img.removeAttribute('srcset'); img.src = e.cover; } };
+  }
+  return img;
+};
 const scoreText = e => showScore(convertScore(e.score, e.scoreFormat, state.scoreFormat), state.scoreFormat);
 // A whole series reads as the last episode seen, S2 E5; the bar under it shows how far through the series that is.
 const progressText = e => e.kind === 'movie' ? '' : e.seasons && e.progress ? seLabel(seasonEpisode(e.seasons, e.progress)) : `${e.progress} / ${e.total || '?'}`;
@@ -704,7 +732,7 @@ let bumped = '';
 // a list switch builds only the cards that changed instead of every card on the screen.
 const drawn = new Map();
 function cardFor(e) {
-  const stamp = `${e.updatedAt}|${state.scoreFormat}|${new Date().toDateString()}`;
+  const stamp = `${e.updatedAt}|${state.scoreFormat}|${state.view}|${new Date().toDateString()}`;
   const had = drawn.get(e.key);
   if (had && had.e === e && had.stamp === stamp && bumped !== e.key) { had.el.classList.remove('bump'); return had.el; }
   const el = card(e);
@@ -720,7 +748,7 @@ function card(e) {
   return h('article', { className: `card ${e.status.toLowerCase()}${bump ? ' bump' : ''}`, 'data-key': e.key,
     onclick: ev => { if (!ev.target.closest('.step, .heart-btn')) editor(e.key); },
     oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
-    h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e),
+    h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e, POSTER_SIZES[state.view]),
       behind(e) > 0 && h('b', { className: 'badge' }, `${behind(e)} new`),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
     h('div', { className: 'info' },
@@ -969,7 +997,8 @@ function placeBars() {
   document.documentElement.style.setProperty('--header-h', `${header.offsetHeight}px`);
   document.documentElement.style.setProperty('--aside-h', `${aside.offsetHeight}px`);
   const y = scrollY, past = header.offsetHeight + aside.offsetHeight + 20;
-  if (y <= past) { body.classList.remove('bars-stuck', 'bars-away'); upBy = 0; lastY = y; return; }
+  // Once the page has moved at all the bars are solid, so titles never show through the search line and the lists.
+  if (y <= past) { body.classList.toggle('bars-stuck', y > 2); body.classList.remove('bars-away'); upBy = 0; lastY = y; return; }
   body.classList.add('bars-stuck');
   if (y > lastY) { upBy = 0; if (!document.activeElement?.closest?.('aside')) body.classList.add('bars-away'); }
   else if ((upBy += lastY - y) > 24) body.classList.remove('bars-away');
@@ -1053,6 +1082,9 @@ function render() {
   $('count').textContent = `${visible.length} title${visible.length === 1 ? '' : 's'}`;
   const focused = document.activeElement?.closest('.card');
   const wasStep = document.activeElement?.classList.contains('step');
+  // A tapped button keeps focus, and removing it with the old titles makes Chrome on a phone throw the page back to the
+  // top. It lets go first; the same button on the new title takes focus back below.
+  if ($('results').contains(document.activeElement)) document.activeElement.blur();
   if (filter.home) {
     $('count').textContent = 'Home';
     $('results').className = 'home';
@@ -1115,7 +1147,67 @@ function render() {
     const { kind, status, list, favourite, upnext, friends, home, sort, reverse } = filter;
     localStorage.setItem(VIEW, JSON.stringify({ kind, status, list, favourite, upnext, friends, home, sort, reverse, sorts }));
   } catch { /* the view is just not remembered */ }
+  syncMark();
+  trackView();
 }
+
+// ---- Sync you can see ----
+// The Sync button, and on a phone the More button, turn while a sync runs and show how many changes wait to send.
+function syncWords() {
+  const aniOn = state.username || signedIn(), waiting = Object.keys(state.outbox).length + Object.keys(state.traktOutbox).length;
+  if (!aniOn && !traktOn()) return 'Not syncing. Import your AniList, or sign in to Trakt in Settings.';
+  const last = Math.max(state.lastSync, state.traktLastSync);
+  return [syncing || flushing || traktFlushing ? 'Syncing now.' : last ? `Last synced ${ago(last)}.` : 'Not synced yet.',
+    waiting ? `${waiting} change${waiting === 1 ? '' : 's'} waiting to send${navigator.onLine === false ? ' when you are back online' : ''}.` : ''].filter(Boolean).join(' ');
+}
+function syncMark() {
+  const busy = syncing || flushing || traktFlushing;
+  const waiting = Object.keys(state.outbox).length + Object.keys(state.traktOutbox).length;
+  for (const b of [$('import'), $('menu')]) {
+    b.classList.toggle('busy', busy);
+    if (waiting) b.dataset.waiting = waiting > 99 ? '99+' : waiting; else delete b.dataset.waiting;
+  }
+  $('menu').setAttribute('aria-label', `More${busy ? ', syncing' : waiting ? `, ${waiting} change${waiting === 1 ? '' : 's'} waiting to send` : ''}`);
+  if ($('syncLine')) $('syncLine').textContent = syncWords();
+}
+addEventListener('online', () => syncMark());
+addEventListener('offline', () => syncMark());
+
+// On a phone, Sync, Stats and Settings share one More button at the end of the bottom bar.
+function moreMenu() {
+  const any = state.username || signedIn() || traktOn();
+  sheet('Orrery',
+    h('p', { id: 'syncLine', className: 'muted sync-line' }, syncWords()),
+    h('div', { className: 'menu-list' },
+      h('button', { className: 'primary', disabled: syncing, onclick: () => { if (!any) return importDialog(); closeDialog(); sync({ manual: true }); } }, any ? 'Sync now' : 'Import from AniList'),
+      h('button', { onclick: statsDialog }, 'Stats'),
+      h('button', { onclick: settings }, 'Settings')));
+}
+
+// ---- The back gesture ----
+// Back closes an open window, or goes from a title back to the search results it came from. On the main screen it
+// returns to the list Orrery opened on and clears the filter, and only then leaves Orrery.
+let startView = null, skipPop = 0, dialogBack = null;
+const viewOf = () => JSON.stringify([filter.kind, filter.status, filter.list, filter.favourite, filter.upnext, filter.friends, filter.home, !!filter.query.trim()]);
+function trackView() {
+  if (!startView || history.state?.orrery === 'dialog' || $('dialog').open) return;
+  const away = viewOf() !== startView.sig;
+  if (away && history.state?.orrery !== 'away') history.pushState({ orrery: 'away' }, '');
+  else if (!away && history.state?.orrery === 'away') { skipPop++; history.back(); }
+}
+addEventListener('popstate', e => {
+  if (skipPop) { skipPop--; return; }
+  if ($('dialog').open) {
+    if (dialogBack && !$('dialog').classList.contains('closing')) { const back = dialogBack; history.pushState({ orrery: 'dialog' }, ''); back(); }
+    else closeDialog();
+    return;
+  }
+  if (!startView || e.state?.orrery === 'away') return;
+  Object.assign(filter, startView.filter, { query: '' });
+  $('query').value = '';
+  shown = 60;
+  slide(render);
+});
 
 function showMore() {
   if (visible.length <= shown) return;
@@ -1147,7 +1239,12 @@ function dialog(title, ...body) {
   d.classList.remove('closing', 'sheet', 'has-banner');
   searchRun++; // whatever replaces the search window must not be overwritten by a late answer
   d.replaceChildren(h('div', { className: 'head' }, h('h2', {}, title), h('button', { onclick: closeDialog, 'aria-label': 'Close' }, '✕')), ...body.flat().filter(Boolean));
-  if (!d.open) d.showModal();
+  dialogBack = null;
+  if (!d.open) {
+    d.showModal();
+    // The back gesture closes the window rather than leaving Orrery.
+    if (startView) history.pushState({ orrery: 'dialog' }, '');
+  }
   d.scrollTop = 0;
 }
 
@@ -1489,6 +1586,8 @@ function editor(key, back, draft) {
     $('dialog').prepend(img);
   }
   if (back) head.prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
+  // Back from a title opened from search results goes to the results, like the ‹ button.
+  dialogBack = back || null;
   head.querySelector('[aria-label=Close]').before(heart);
 }
 
@@ -1940,6 +2039,19 @@ function settings() {
         render();
         closeDialog();
       } }, 'Erase everything')));
+  settingsJump();
+}
+
+// Settings is long on a phone: a row of buttons at the top goes straight to each part.
+const JUMP_NAMES = { 'Look and the editor': 'Look', 'Lists and swiping': 'Lists', 'Movies and TV': 'TMDB', 'Custom lists': 'My lists', 'On your phone': 'Phone', 'New-episode alerts': 'Alerts' };
+function settingsJump() {
+  const d = $('dialog'), head = d.querySelector('.head');
+  const heads = [...d.querySelectorAll('.settings-section, dialog > h3')];
+  if (heads.length < 3) return;
+  head.after(h('nav', { className: 'chips settings-jump', 'aria-label': 'Parts of Settings' }, heads.map(t => h('button', { type: 'button', onclick: () => {
+    const top = d.scrollTop + t.getBoundingClientRect().top - d.getBoundingClientRect().top - (getComputedStyle(head).position === 'sticky' ? head.offsetHeight : 0) - 8;
+    d.scrollTo({ top, behavior: reduced() ? 'auto' : 'smooth' });
+  } }, JUMP_NAMES[t.textContent] || t.textContent))));
 }
 
 // ---- New-episode alerts ----
@@ -2049,6 +2161,7 @@ async function sync({ manual = false } = {}) {
   if (syncing || !ani && !traktOn()) return;
   if (!manual && (!state.autoSync || Date.now() - Math.max(state.lastSync, state.traktLastSync, lastTry) < SYNC_EVERY)) return;
   syncing = true;
+  syncMark();
   lastTry = Date.now();
   $('import').disabled = manual;
   if (manual) toast(`Syncing with ${ani && traktOn() ? 'AniList and Trakt' : ani ? 'AniList' : 'Trakt'}…`);
@@ -2068,7 +2181,7 @@ async function sync({ manual = false } = {}) {
       if (error.signedOut) traktSignOut('Your Trakt sign-in has ended. Sign in again in Settings to keep syncing.');
       else if (manual) toast(`Trakt: ${error.message}`);
     }
-    if (!ani) { $('import').disabled = syncing = false; return; }
+    if (!ani) { $('import').disabled = syncing = false; syncMark(); return; }
   }
   try {
     // Changes made here go first, so the pull that follows already has them.
@@ -2088,6 +2201,7 @@ async function sync({ manual = false } = {}) {
     else if (manual) toast(error.message, [['Import options', importDialog]]);
   }
   $('import').disabled = syncing = false;
+  syncMark();
 }
 
 // ---- Titles removed on AniList ----
@@ -2254,8 +2368,12 @@ $('view').onclick = () => slide(() => { state.view = VIEWS[(VIEWS.indexOf(state.
 // On a phone the sort, order and view buttons join the search on one line, leaving more of the screen for titles.
 const phone = matchMedia('(max-width:700px)');
 const placeTools = () => (phone.matches ? document.querySelector('.search-row') : document.querySelector('.bar')).append($('tools'));
-phone.addEventListener('change', () => { placeTools(); render(); });
+// On a phone the types (All, Anime, Manga, TV, Movies) sit in the bottom bar, in reach of a thumb.
+const placeNav = () => phone.matches ? $('add').after($('kinds')) : document.querySelector('header h1').after($('kinds'));
+phone.addEventListener('change', () => { placeTools(); placeNav(); render(); });
 placeTools();
+placeNav();
+$('menu').onclick = moreMenu;
 $('more').onclick = showMore;
 // Load the next titles before the end of the list is reached.
 new IntersectionObserver(([entry]) => entry.isIntersecting && showMore(), { rootMargin: '600px' }).observe($('more'));
@@ -2283,13 +2401,16 @@ const TITLE_SWIPES = {
 const titleSwipe = dx => TITLE_SWIPES[dx > 0 ? state.swipeRight : state.swipeLeft] || TITLE_SWIPES.menu;
 
 // Score buttons in your score format, for rating straight from a swipe.
-function scoreSheet(key) {
+function scoreChips(key, className = '') {
   const e = state.entries[key], f = state.scoreFormat;
   const values = f === 'POINT_100' ? Array.from({ length: 10 }, (_, i) => (i + 1) * 10) : Array.from({ length: Math.ceil(FORMATS[f].max) }, (_, i) => i + 1);
   const now = convertScore(e.score, e.scoreFormat, f);
-  sheet(`Rate ${e.title}`, h('div', { className: 'chips status-chips' }, values.map(v => h('button', {
+  return h('div', { className: `chips status-chips ${className}`, role: 'group', 'aria-label': 'Score' }, values.map(v => h('button', {
     'aria-pressed': String(Math.round(now) === v), onclick: () => { closeDialog(); quick(key, { score: v, scoreFormat: f }, `Rated ${e.title} ${showScore(v, f)}`); }
-  }, showScore(v, f)))));
+  }, showScore(v, f))));
+}
+function scoreSheet(key) {
+  sheet(`Rate ${state.entries[key].title}`, scoreChips(key));
 }
 
 function hint(card, dx) {
@@ -2494,7 +2615,7 @@ document.addEventListener('click', e => { if (Date.now() - swallowClick < 350) {
 // A press and release outside the dialog closes it.
 const outside = e => { const r = $('dialog').getBoundingClientRect(); return e.target === $('dialog') && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
 let pressedOutside = false;
-$('dialog').addEventListener('cancel', e => { if (e.cancelable) { e.preventDefault(); closeDialog(); } });
+$('dialog').addEventListener('cancel', e => { if (e.cancelable) { e.preventDefault(); if (dialogBack) dialogBack(); else closeDialog(); } });
 // The braces matter: a handler that returns false cancels the press, and on a touch screen that stops a tapped field
 // from taking focus or opening the keyboard.
 $('dialog').onpointerdown = e => { pressedOutside = outside(e); };
@@ -2581,6 +2702,8 @@ $('dialog').addEventListener('close', () => {
   d.classList.remove('pulling', 'dropping', 'springing');
   d.style.translate = '';
   d.style.removeProperty('--pull');
+  // However the window closed, the history entry it added goes too, so the next back is not spent on nothing.
+  if (history.state?.orrery === 'dialog') { skipPop++; history.back(); }
 });
 
 document.onkeydown = e => {
@@ -2604,6 +2727,19 @@ const tint = () => document.querySelector('meta[name=theme-color]').content = (d
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', tint);
 tint();
 navigator.serviceWorker?.register('sw.js').catch(() => {});
+// Tapping a new-episode alert while Orrery is open brings up that title, or Watching when the alert named several.
+navigator.serviceWorker?.addEventListener('message', e => { if (e.data && 'open' in e.data) openFromAlert(e.data.open); });
+function openFromAlert(key) {
+  if (key && state.entries[key]) return editor(key);
+  if ($('dialog').open) closeDialog();
+  Object.assign(filter, { status: 'CURRENT', list: '', favourite: false, upnext: false, friends: false, home: false });
+  shown = 60;
+  render();
+}
+// A new version of Orrery is saved in the background and used from the next start; this offers it now.
+if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('Orrery has been updated.', [['Reload', () => location.reload()]]));
+// An installed app is often brought back rather than opened again, so it looks for a new version on the way back too.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) navigator.serviceWorker?.getRegistration().then(r => r?.update()).catch(() => {}); });
 
 try {
   state = { ...blank(), ...await load() };
@@ -2617,6 +2753,18 @@ try {
 render();
 await finishSignIn();
 await finishTraktSignIn();
+// The back gesture starts from here: the list Orrery opened on.
+{
+  const { kind, status, list, favourite, upnext, friends, home } = filter;
+  const left = new URLSearchParams(location.search);
+  if (['do', 'list', 'open'].some(k => left.has(k))) history.replaceState(null, '', location.pathname + location.hash);
+  startView = { sig: viewOf(), filter: { kind, status, list, favourite, upnext, friends, home } };
+  history.replaceState({ orrery: 'start' }, '');
+  if (filter.query.trim()) trackView();
+  if (launchAsk.get('do') === 'add') addDialog('');
+  else if (launchAsk.get('do') === 'search') $('query').focus();
+  else if (launchAsk.get('open')) openFromAlert(launchAsk.get('open'));
+}
 // Once: Completed shows and seasons that an earlier Trakt sync set back to 0 episodes get their full count back, and
 // go to Trakt dated the day you finished them.
 if (!state.traktRepaired) {
