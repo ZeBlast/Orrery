@@ -548,7 +548,7 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
      down and back as soon as you scroll up. */
   /* Moved by top, not by a transform: the bottom bar sits inside the header, and a transform would carry it along. */
   header { position:sticky; top:0; transition:top .22s ease; }
-  aside { position:sticky; top:var(--header-h, 61px); z-index:3; margin:-10px -10px -8px; padding:10px 10px 8px; transition:top .22s ease; }
+  aside { position:sticky; top:var(--header-h, 61px); z-index:3; margin:-10px -10px -8px; padding:10px 10px 8px; transition:top .22s ease; border-bottom:1px solid transparent; }
   .bars-stuck header { background:var(--panel); }
   .bars-stuck aside { background:var(--panel); border-bottom:1px solid var(--line); box-shadow:0 8px 18px -12px #000a; }
   .bars-away header { top:calc(-1 * var(--header-h, 61px) - 4px); }

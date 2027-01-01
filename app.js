@@ -40,7 +40,7 @@ const PLURAL = { anime: 'Anime', manga: 'Manga', tv: 'TV', movie: 'Movies' };
 // rest by the sort that was in use before lists had their own.
 const SORT_DEFAULTS = { CURRENT: 'updated', REPEATING: 'updated', COMPLETED: 'completed' };
 let sorts = {}, sortFallback = 'title', sortedList = null;
-const listKey = () => filter.status || (filter.list && `list:${filter.list}`) || (filter.favourite && 'favourites') || (filter.upnext && 'upnext') || 'all';
+const listKey = (f = filter) => f.status || (f.list && `list:${f.list}`) || (f.favourite && 'favourites') || (f.upnext && 'upnext') || 'all';
 const sortFor = key => sorts[key] || { sort: SORT_DEFAULTS[key] || sortFallback, reverse: false };
 try {
   const saved = JSON.parse(localStorage.getItem(VIEW));
@@ -2432,13 +2432,17 @@ function neighbour(way) {
 function peek(tab, way) {
   const patch = JSON.parse(tab.dataset.patch);
   const f = { ...filter, status: '', list: '', favourite: false, upnext: false, friends: false, home: false, ...patch };
+  // The next list waits in its own order (Completed by finish date, say), so its titles do not swap places on release.
+  Object.assign(f, sortFor(listKey(f)));
   const results = $('results');
   const box = f.home ? h('div', { id: 'peek', 'aria-hidden': 'true' })
     : f.friends
     ? h('div', { id: 'peek', className: 'feed', 'aria-hidden': 'true' }, feedView(8))
     : h('div', { id: 'peek', className: state.view === 'compact' ? 'grid compact' : state.view, 'aria-hidden': 'true' },
       select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
-  box.style.top = `${results.offsetTop}px`;
+  // A list scrolled down goes back to its top when the next list opens, so the next list waits where it will sit then:
+  // nothing moves when the finger lets go.
+  box.style.top = `${results.offsetTop + scrollY}px`;
   box.style.left = `${results.offsetLeft}px`;
   box.style.width = `${results.offsetWidth}px`;
   box.dataset.way = way;
@@ -2495,9 +2499,8 @@ function pageTo(tab, way, m = measure(tab)) {
     Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false, home: false }, JSON.parse(tab.dataset.patch));
     shown = 60;
     render();
-    // A long list scrolled far down starts the next one at its top.
-    const top = results.getBoundingClientRect().top + scrollY - 120;
-    if (scrollY > top) scrollTo({ top: Math.max(0, top) });
+    // The next list starts at its top, with the search and lists above it in full (never half under them).
+    if (scrollY > 0) scrollTo({ top: 0 });
   };
   if (reduced() || !$('peek')) return finish();
   movePages(way * (results.offsetWidth + 24), true);
@@ -2758,6 +2761,9 @@ await finishTraktSignIn();
   const { kind, status, list, favourite, upnext, friends, home } = filter;
   const left = new URLSearchParams(location.search);
   if (['do', 'list', 'open'].some(k => left.has(k))) history.replaceState(null, '', location.pathname + location.hash);
+  // Orrery places the page itself. Left to the browser, stepping through these history entries (a swipe back to the
+  // first list, a window closing) would also put the page back where it was scrolled then, so the titles jumped.
+  history.scrollRestoration = 'manual';
   startView = { sig: viewOf(), filter: { kind, status, list, favourite, upnext, friends, home } };
   history.replaceState({ orrery: 'start' }, '');
   if (filter.query.trim()) trackView();
