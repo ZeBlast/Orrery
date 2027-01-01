@@ -666,3 +666,16 @@ main { min-height:calc(100dvh - var(--header-h, 60px)); }
 @media (max-width:380px) { .actions-bar nav button { font-size:12.5px; } }
 /* Headings that Settings' top row goes to stop below the window's title. */
 .settings-section, dialog > h3 { scroll-margin-top:70px; }
+
+/* Keys, the year in review, AniList changes set aside, and TV copies of anime. */
+.keys { display:grid; grid-template-columns:max-content 1fr; gap:8px 16px; margin:4px 0 0; align-items:baseline; }
+.keys dt { margin:0; } .keys dd { margin:0; color:var(--muted); }
+kbd { font:600 13px/1 Manrope, system-ui, sans-serif; background:var(--raised); border:1px solid var(--line); border-bottom-width:2px; border-radius:6px; padding:4px 7px; white-space:pre; }
+.review-lead { font:italic 600 24px/1.25 Cormorant, Georgia, serif; color:var(--gold); margin:2px 0 12px; }
+.review-top { margin:0; padding-left:22px; display:grid; gap:6px; }
+button.link { background:none; border:0; padding:0; min-height:0; color:var(--accent); font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:3px; cursor:pointer; text-align:left; }
+.stuck, .twin { gap:8px; }
+.stuck .row, .row.twin { align-items:center; padding:8px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
+.ask-text label { display:flex; flex-direction:column; gap:6px; margin-bottom:12px; }
+#results .card:has(.open:focus-visible) { outline:3px solid var(--accent); outline-offset:3px; }
+#results .card .open:focus-visible { outline:none; }

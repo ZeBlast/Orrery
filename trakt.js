@@ -86,9 +86,10 @@ export async function readTrakt(get) {
     await pages(get, '/sync/watched/shows?extended=full'),
     await pages(get, '/sync/watched/movies?extended=full'),
     await pages(get, '/sync/watchlist?extended=full'),
-    await pages(get, '/sync/ratings'),
-    await pages(get, '/users/hidden/dropped'),
-    await pages(get, '/sync/history/episodes', 100, 300)
+    // Full details here too, so a show known only from your history, ratings or drops still says whether it is anime.
+    await pages(get, '/sync/ratings?extended=full'),
+    await pages(get, '/users/hidden/dropped?extended=full'),
+    await pages(get, '/sync/history/episodes?extended=full', 100, 300)
   ];
   return { shows: shows || [], movies: movies || [], watchlist, ratings, dropped, history };
 }

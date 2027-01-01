@@ -1,4 +1,5 @@
-# Runs Orrery's tests on every push and pull request. No build step and no packages: Node runs the tests as they are.
+# Runs Orrery's tests on every push and pull request. No build step: Node runs the tests as they are. The browser
+# tests drive the Chrome that GitHub's Ubuntu machines come with, through puppeteer-core, installed here only for the run.
 name: Tests
 on:
   push:
@@ -31,3 +32,14 @@ jobs:
             echo "Raise CACHE in sw.js too, or installed copies keep the old version."
             exit 1
           fi
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock puppeteer-core@26
+      - run: npm run test:browser
+        env:
+          CHROME_PATH: /usr/bin/google-chrome

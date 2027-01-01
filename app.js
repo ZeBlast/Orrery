@@ -1,17 +1,20 @@
-import { KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, missingFromAniList, compareTitles, watchOptions, watchRegion, animeSeason, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER,
+import { sharedQuery, mergeStates, animeTwins, yearReview, reviewYears, fold, KINDS, STATUSES, FORMATS, statusLabel, convertScore, showScore, newEntry, applyRules, mergeImport, missingFromAniList, compareTitles, watchOptions, watchRegion, animeSeason, mediaFromAniList, mediaFromTmdb, select, stats, stripTmdb, tmdbAge, needsRefresh, REFRESH_AFTER, EXPIRES_AFTER,
   anilistAiring, aniListInput, seasonEpisode, absoluteEpisode, seLabel, behind, nextAt, isUpNext } from './model.js';
 import { importAniList, searchAniList, searchAniListBoth, searchTmdb, tmdbDetails, viewer, aniListAiring, saveToAniList, deleteFromAniList,
   setAniListFavourite, aniListSignInUrl, friendsFeed, stillOnAniList, aniListExtras, tmdbExtras, seasonAnime } from './api.js';
 import { traktClientIdFrom, traktNotFound, historyTaken, historyBehind, traktSignInUrl, traktExchange, traktRefresh, traktRevoke, trakt, readTrakt, traktLibrary, traktView, fromTrakt, entryFromTrakt, entriesFromTrakt, traktSeasons, STATUS_LISTS, statusListKeys, statusListPlan, withStatusList, statusListBody, listKey as traktListKey, readList,
   traktChanges, traktRemoval, traktBody, TRAKT_SENDS, traktGroup, traktGroupsOf, traktLanded } from './trakt.js';
 import { startSky } from './sky.js';
-import { load, save } from './store.js';
+import { load, saveIfUnchanged } from './store.js';
 
 const $ = id => document.getElementById(id);
 const blank = () => ({ version: 1, entries: {}, deleted: {}, customLists: [], advancedScoring: [], scoreFormat: 'POINT_10', removedLists: [], username: '', lastSync: 0, autoSync: true, tmdbKey: '', view: 'grid',
   anilistClientId: '', anilistToken: '', anilistUserId: 0, anilistLists: null, pushChanges: true, outbox: {},
   // Trakt, for TV and movies: the app ID, the sign-in, and changes waiting to go.
-  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktSeasons: true, traktSplitDone: false, traktLists: {}, traktListKeys: {}, traktListLimit: null, traktOutbox: {}, traktLastSync: 0, traktActivity: '',
+  traktClientId: '', traktToken: null, traktUser: '', traktPush: true, traktSeasons: true, traktSplitDone: false, traktLists: {}, traktListKeys: {}, traktListLimit: null,
+  // Anime that reached Orrery from Trakt as a TV show: shows left out of Trakt syncs, and copies you chose to keep.
+  traktSkip: {}, twinsKept: {}, twinsSeen: 0,
+  traktOutbox: {}, traktLastSync: 0, traktActivity: '',
   // New-episode alerts, and from when they count.
   episodeAlerts: false, episodeAlertsSince: 0,
   // Lists beyond the six statuses (All, Up next, Favourites, custom lists) show only once turned on in Settings.
@@ -128,7 +131,46 @@ function toast(text, actions = []) {
 // Asks the browser not to clear the library when it is short of space.
 const keepStorage = () => navigator.storage?.persist?.().catch(() => {});
 
-const persist = () => save(state).then(keepStorage).catch(() => toast('Could not save. Your browser is blocking or has run out of storage. Back up to a file now.')).finally(syncMark);
+// ---- Saving, with more than one window open ----
+// Orrery open in two windows (an installed app and a browser tab, say) used to undo one window's changes when the
+// other saved. Now each save checks whether another window saved first; if so, this window's own changes are laid
+// over that one's. Windows also tell each other when they save, so one left open catches up straight away.
+let rev = 0, base = null, saving = Promise.resolve();
+const windows = typeof BroadcastChannel === 'function' ? new BroadcastChannel('orrery-library') : null;
+const snapshot = () => structuredClone(state);
+// Takes in what another window saved, keeping anything here that is not saved yet. Returns whether anything here was.
+function takeStored(stored) {
+  const theirs = { ...blank(), ...stored };
+  state = mergeStates(theirs, state, base);
+  rev = stored?.rev || 0;
+  base = structuredClone(theirs);
+  return !sameState(state, base);
+}
+const sameState = (a, b) => JSON.stringify({ ...a, rev: 0 }) === JSON.stringify({ ...b, rev: 0 });
+async function saveNow() {
+  for (let tries = 0; tries < 5; tries++) {
+    const got = await saveIfUnchanged(state, rev);
+    if (got.rev !== undefined) { rev = state.rev = got.rev; base = snapshot(); windows?.postMessage(rev); return; }
+    takeStored(got.stored);
+    render();
+  }
+  throw new Error('Could not save');
+}
+const persist = () => (saving = saving.catch(() => {}).then(saveNow)).then(keepStorage)
+  .catch(() => toast('Could not save. Your browser is blocking or has run out of storage. Back up to a file now.')).finally(syncMark);
+// Another window saved: read what it saved and show it here.
+async function catchUp() {
+  if (!base) return;
+  const stored = await load().catch(() => null);
+  if (!stored || (stored.rev || 0) <= rev) return;
+  const unsaved = takeStored(stored);
+  render();
+  syncMark();
+  if (unsaved) persist();
+}
+windows?.addEventListener('message', ({ data }) => { if (typeof data === 'number' && data > rev) saving = saving.catch(() => {}).then(catchUp); });
+// A window brought back to the front checks too, in case a message was missed while it slept.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && base) saving = saving.catch(() => {}).then(catchUp); });
 
 // `keep` names dates you cleared on purpose, which stay empty instead of being filled in with today.
 const keepEmpty = (entry, keep = []) => { for (const f of keep) entry[f] = ''; return entry; };
@@ -252,13 +294,20 @@ function queue(key, op, { entry, fav = false, history = false } = {}) {
   flushTimer = setTimeout(() => flushOutbox(), op === 'delete' ? 10e3 : 2e3);
 }
 
-async function flushOutbox({ quiet = false } = {}) {
+// A change AniList turns down three times (it answered, and the answer was not about the connection, the sign-in or
+// sending too fast) is set aside: it stops being tried every minute, and Settings shows it with AniList's reason, to
+// try again or drop. Sync now tries set-aside changes once more. Editing the title again gives it a fresh start.
+const REFUSALS = 3;
+const refused = error => error.status && error.status !== 429 && error.status < 500 && !error.signedOut;
+const stuckChanges = () => Object.entries(state.outbox).filter(([, job]) => job.stuck);
+async function flushOutbox({ quiet = false, retry = false } = {}) {
   if (flushing || !signedIn() || !Object.keys(state.outbox).length) return true;
   flushing = true;
   syncMark();
   let failed = 0, later = false;
   for (const [key, job] of Object.entries(state.outbox)) {
     if (job.op === 'delete' && Date.now() - job.at < 9e3) { later = true; continue; }
+    if (job.stuck && !retry) continue;
     try {
       if (job.op === 'delete') await deleteFromAniList(state.anilistToken, state.anilistUserId, job.mediaId, job.listId);
       else if (state.entries[key]) {
@@ -271,6 +320,11 @@ async function flushOutbox({ quiet = false } = {}) {
     } catch (error) {
       failed++;
       if (error.signedOut) { flushing = false; signOut('Your AniList sign-in has ended. Sign in again in Settings to keep sending changes.'); return false; }
+      // What went wrong stays with the change, for Settings.
+      if (state.outbox[key] === job) {
+        const tries = refused(error) ? (job.tries || 0) + 1 : job.tries || 0;
+        state.outbox[key] = { ...job, error: error.message, failedAt: Date.now(), tries, stuck: tries >= REFUSALS };
+      }
     }
   }
   flushing = false;
@@ -561,7 +615,7 @@ async function pullTrakt({ full = false } = {}) {
     if (matched.has(id)) continue;
     // Only what you watched, have on your watchlist or dropped; a rating alone does not add a title.
     if (!it.plays && !it.seasons.size && !it.list && !it.drop) continue;
-    if (it.anime) { report.anime++; continue; }
+    if (it.anime || state.traktSkip?.[id]) { report.anime++; continue; }
     const made = entriesFromTrakt(it, state.scoreFormat, { perSeason: state.traktSeasons !== false });
     if (made.every(e => state.deleted[e.key] >= it.at) || state.deleted[`tmdb:${it.kind}:${it.id}`] >= it.at) { report.removedHere++; continue; }
     for (const e of made) if (!(state.deleted[e.key] >= it.at)) state.entries[e.key] = e;
@@ -638,10 +692,12 @@ async function finishTraktSignIn() {
 const unsentToTrakt = () => Object.values(state.entries).filter(e => e.source === 'tmdb' && !e.trakt
   && (e.progress || e.score || e.status === 'PLANNING' || e.status === 'COMPLETED' || e.status === 'DROPPED' && e.kind === 'tv'));
 // Titles whose watch history did not reach Trakt go again, from what Trakt last showed, dated the day you finished them.
-function resendHistory() {
+async function resendHistory() {
   const list = historyBehind(Object.values(state.entries));
   if (!list.length) return toast('Trakt already shows everything watched here.');
-  if (!confirm(`Send the watch history of ${list.length} title${list.length === 1 ? '' : 's'} to Trakt again? Episodes and movies Trakt does not show go into your Trakt history, dated the day you finished each title where there is one.`)) return;
+  const ok = await ask(`Send the watch history of ${list.length} title${list.length === 1 ? '' : 's'} to Trakt again?`, 'Episodes and movies Trakt does not show go into your Trakt history, dated the day you finished each title where there is one.', 'Send again');
+  if (ok === false) settings();
+  if (!ok) return;
   for (const e of list) {
     state.entries[e.key] = { ...e, trakt: { ...e.trakt, ep: e.traktSeen.ep, plays: e.traktSeen.plays, fresh: true } };
     queueTrakt(e.key, 'save', state.entries[e.key]);
@@ -653,10 +709,13 @@ function resendHistory() {
   });
 }
 
-function sendAllToTrakt() {
+async function sendAllToTrakt() {
   const list = unsentToTrakt();
   if (!list.length) return toast('Every movie and show here is already on Trakt.');
-  if (!confirm(`Send ${list.length} movie${list.length === 1 ? '' : 's'} and show${list.length === 1 ? '' : 's'} to Trakt? Watched episodes and movies go into your Trakt history, with the date you finished them where there is one, and Planning goes on your watchlist.`)) return;
+  const ok = await ask(`Send ${list.length} movie${list.length === 1 ? '' : 's'} and show${list.length === 1 ? '' : 's'} to Trakt?`,
+    'Watched episodes and movies go into your Trakt history, with the date you finished them where there is one, and Planning goes on your watchlist.', 'Send to Trakt');
+  if (ok === false) settings();
+  if (!ok) return;
   for (const e of list) queueTrakt(e.key, 'save', e);
   flushTrakt().then(ok => toast(ok ? `Sent ${list.length} title${list.length === 1 ? '' : 's'} to Trakt` : 'Some titles could not be sent to Trakt yet. Orrery will try again.'));
 }
@@ -1183,7 +1242,9 @@ function syncWords() {
   if (!aniOn && !traktOn()) return 'Not syncing. Import your AniList, or sign in to Trakt in Settings.';
   const last = Math.max(state.lastSync, state.traktLastSync);
   return [syncing || flushing || traktFlushing ? 'Syncing now.' : last ? `Last synced ${ago(last)}.` : 'Not synced yet.',
-    waiting ? `${waiting} change${waiting === 1 ? '' : 's'} waiting to send${navigator.onLine === false ? ' when you are back online' : ''}.` : ''].filter(Boolean).join(' ');
+    waiting ? `${waiting} change${waiting === 1 ? '' : 's'} waiting to send${navigator.onLine === false ? ' when you are back online' : ''}.` : '',
+    stuckChanges().length ? `AniList turned down ${stuckChanges().length}; see Settings.` : '',
+    state.anilistLastError ? 'The last AniList sync failed; Settings says why.' : ''].filter(Boolean).join(' ');
 }
 function syncMark() {
   const busy = syncing || flushing || traktFlushing;
@@ -1271,6 +1332,40 @@ function dialog(title, ...body) {
     if (startView) history.pushState({ orrery: 'dialog' }, '');
   }
   d.scrollTop = 0;
+}
+
+// Orrery's own yes-or-no question, in place of the browser's pop-up. Answers true for yes, false for the second button
+// and null when the window is closed some other way (✕, Escape or the back gesture).
+function ask(title, text, yes, { danger = false, no = 'Cancel' } = {}) {
+  return new Promise(resolve => {
+    let done = false;
+    const d = $('dialog');
+    const answer = value => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(value); };
+    const onClose = () => answer(null);
+    sheet(title, text && h('p', { className: 'muted' }, text),
+      h('div', { className: 'row wrap sheet-actions' },
+        h('button', { className: danger ? 'danger' : 'primary', onclick: () => { answer(true); closeDialog(); } }, yes),
+        h('button', { onclick: () => answer(false) }, no)));
+    d.addEventListener('close', onClose);
+    d.querySelector('.sheet-actions button')?.focus();
+  });
+}
+// Asks for a line of text (a new name, say). Answers the text, '' for Cancel, or null when the window is closed.
+function askText(title, label, value, yes) {
+  return new Promise(resolve => {
+    let done = false;
+    const d = $('dialog');
+    const answer = v => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(v); };
+    const onClose = () => answer(null);
+    const input = h('input', { value, 'aria-label': label, enterKeyHint: 'done', autocomplete: 'off' });
+    sheet(title, h('form', { className: 'ask-text', onsubmit: ev => { ev.preventDefault(); answer(input.value.trim()); closeDialog(); } },
+      h('label', { className: 'wide' }, h('span', {}, label), input),
+      h('div', { className: 'row wrap sheet-actions' }, h('button', { className: 'primary' }, yes), h('button', { type: 'button', onclick: () => answer('') }, 'Cancel'))));
+    d.addEventListener('close', onClose);
+    input.focus();
+    input.select();
+    requestAnimationFrame(() => { if (document.activeElement !== input) { input.focus(); input.select(); } });
+  });
 }
 
 const field = (label, control, wide) => h('label', { className: wide ? 'wide' : '' }, h('span', {}, label), control);
@@ -1919,7 +2014,10 @@ function traktSection(here) {
         if ($('dialog').open) settings();
       } }, check(`traktList-${name}`, `Sync ${label} with my other devices`, on), note);
     };
-    return h('div', {}, line, limit, sending, seasonsBox, listBox('paused'), listBox('dropped'),
+    const twins = animeTwins(state.entries, state.twinsKept).length;
+    const twinRow = twins > 0 && h('p', { className: 'wide' }, `${twins} TV title${twins === 1 ? ' looks' : 's look'} like anime you already have from AniList. `,
+      h('button', { type: 'button', onclick: twinsDialog }, 'Review'));
+    return h('div', {}, line, limit, twinRow, sending, seasonsBox, listBox('paused'), listBox('dropped'),
       h('p', { className: 'muted' }, 'Trakt has no Rewatching, so that stays in Orrery; while you rewatch, each episode goes to Trakt as one more play. Removing a title here takes it off your Trakt watchlist and ratings; for one you watched, Orrery asks whether to clear its Trakt watch history too. Anime on Trakt is left out, since anime comes from AniList.'),
       h('div', { className: 'row wrap' },
         h('button', { onclick: async () => { await sync({ manual: true }); line.textContent = lineText(); } }, 'Sync now'),
@@ -2010,14 +2108,27 @@ function settings() {
     return (signedIn() ? `Signed in as ${state.username}, so private entries sync too${state.pushChanges ? ' and changes made here go back to AniList' : ''}. `
       : state.username ? `Following ${state.username}'s public list. ` : 'Not connected yet. ')
       + (state.lastSync ? `Last synced ${ago(state.lastSync)}.` : state.username ? 'Not synced yet.' : '')
-      + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to AniList.` : '');
+      + (waiting ? ` ${waiting} change${waiting === 1 ? '' : 's'} waiting to go to AniList.` : '')
+      + (state.anilistLastError ? ` The last sync failed (${ago(state.anilistLastError.at)}): ${state.anilistLastError.message}` : '');
   };
   const synced = h('p', { className: 'muted' }, syncLine());
+  // Changes AniList keeps turning down, each with AniList's reason.
+  const stuck = stuckChanges();
+  const stuckBox = stuck.length > 0 && h('div', { className: 'stuck' },
+    h('p', { className: 'danger' }, `AniList turned down ${stuck.length === 1 ? 'this change' : `these ${stuck.length} changes`} ${REFUSALS} times, so Orrery stopped trying ${stuck.length === 1 ? 'it' : 'them'} by itself:`),
+    stuck.map(([key, job]) => {
+      const e = state.entries[key];
+      return h('div', { className: 'row' },
+        h('span', { className: 'grow' }, h('b', {}, e?.title || `AniList #${job.mediaId || key.split(':')[1]}`), ` (${job.op === 'delete' ? 'removal' : 'changes'}): `, h('span', { className: 'muted' }, job.error || 'no reason given')),
+        h('button', { type: 'button', onclick: async () => { state.outbox[key] = { ...job, stuck: false, tries: 0 }; await persist(); await flushOutbox({ retry: true }); settings(); } }, 'Try again'),
+        h('button', { type: 'button', className: 'danger', onclick: async () => { delete state.outbox[key]; await persist(); toast('Dropped that change. The title stays as it is here; AniList keeps its own copy.'); settings(); } }, 'Drop'));
+    }));
   // Signing in needs an AniList app of your own, whose redirect URL is this page.
   const clientId = h('input', { value: state.anilistClientId, inputMode: 'numeric', autocomplete: 'off', spellcheck: false, 'aria-label': 'AniList app ID' });
   const here = location.origin + location.pathname;
   dialog('Settings', form,
     synced,
+    stuckBox,
     goneTitles().length > 0 && h('p', {}, `${goneTitles().length} title${goneTitles().length === 1 ? ' is' : 's are'} no longer on your AniList. `,
       h('button', { type: 'button', onclick: goneDialog }, 'Review')),
     h('div', { className: 'row wrap' },
@@ -2054,8 +2165,10 @@ function settings() {
     h('h3', { className: 'danger-zone' }, 'Erase'),
     h('p', { className: 'muted' }, 'Removes your whole library from this browser. Nothing is removed from AniList or Trakt.'),
     h('div', { className: 'row wrap' },
-      h('button', { className: 'danger', onclick: () => {
-        if (!confirm('Erase your whole library from this browser? This cannot be undone. Nothing is removed from AniList or Trakt.')) return;
+      h('button', { className: 'danger', onclick: async () => {
+        const ok = await ask('Erase your whole library from this browser?', 'This cannot be undone. Nothing is removed from AniList or Trakt.', 'Erase everything', { danger: true });
+        if (ok === false) settings();
+        if (!ok) return;
         // Keys and the AniList sign-in are settings, not part of the library.
         const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists } = state;
         state = { ...blank(), tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists };
@@ -2150,7 +2263,9 @@ async function restore(file) {
   try {
     const data = JSON.parse(await file.text());
     if (data.version !== 1 || typeof data.entries !== 'object') throw new Error();
-    if (!confirm(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`)) return;
+    const ok = await ask(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`, 'Everything here now is replaced by what the backup holds. Your sign-ins and keys stay.', 'Replace', { danger: true });
+    if (ok === false) settings();
+    if (!ok) return;
     const entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(newEntry(e))]));
     const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists } = state;
     state = { ...blank(), ...data, entries, tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, outbox: {},
@@ -2197,8 +2312,11 @@ async function sync({ manual = false } = {}) {
       const count = await pullTrakt({ full: manual });
       await persist();
       render();
-      if (count.added || count.changed) toast(`Synced with Trakt: ${count.added} new, ${count.changed} changed`);
+      const twins = animeTwins(state.entries, state.twinsKept).length;
+      if (twins > (state.twinsSeen || 0)) toast(`${twins} TV title${twins === 1 ? ' looks' : 's look'} like anime you already have from AniList`, [['Review', twinsDialog]]);
+      else if (count.added || count.changed) toast(`Synced with Trakt: ${count.added} new, ${count.changed} changed`);
       else if (manual && sent && !ani) toast('Up to date with Trakt');
+      if (twins !== state.twinsSeen) { state.twinsSeen = twins; persist(); }
     } catch (error) {
       // A sync that fails by itself stays quiet, so its reason is kept for Settings.
       state.traktLastError = { at: Date.now(), message: error.message };
@@ -2210,8 +2328,9 @@ async function sync({ manual = false } = {}) {
   }
   try {
     // Changes made here go first, so the pull that follows already has them.
-    const sent = await flushOutbox({ quiet: !manual });
+    const sent = await flushOutbox({ quiet: !manual, retry: manual });
     const got = await importAniList(state.username, state.anilistToken);
+    state.anilistLastError = null;
     if (signedIn()) state.username = got.name;
     const missing = signedIn() ? missingFromAniList(state.entries, got.entries, state.outbox) : [];
     const count = applyImport(got, false);
@@ -2222,6 +2341,9 @@ async function sync({ manual = false } = {}) {
     else if (count.added || count.changed) toast(`Synced with AniList: ${count.added} new, ${count.changed} changed`);
     else if (manual && sent) toast('Up to date with AniList');
   } catch (error) {
+    // A sync that fails by itself stays quiet, so its reason is kept for Settings, as for Trakt.
+    state.anilistLastError = { at: Date.now(), message: error.message };
+    persist();
     if (error.signedOut) signOut('Your AniList sign-in has ended. Sign in again in Settings; until then Orrery follows your public list.');
     else if (manual) toast(error.message, [['Import options', importDialog]]);
   }
@@ -2274,6 +2396,28 @@ function goneDialog() {
     list.length > 1 && h('div', { className: 'row wrap' },
       h('button', { onclick: () => keep(list.map(e => e.key)) }, 'Keep all here'),
       h('button', { className: 'danger', onclick: () => drop(list.map(e => e.key)) }, 'Remove all here')));
+}
+
+// ---- Anime that came in from Trakt as a TV show ----
+// Trakt marks anime with a genre in only some of what it sends, so an anime can arrive as a TV title beside the same
+// show from AniList. Each likely copy is shown beside its AniList title. Removing the TV copy touches nothing on
+// Trakt, and that show is left out of later Trakt syncs; keeping both stops Orrery asking about it.
+function twinsDialog() {
+  const pairs = animeTwins(state.entries, state.twinsKept);
+  const drop = pair => {
+    delete state.entries[pair.tv.key];
+    state.traktSkip = { ...state.traktSkip, [`tv:${pair.tv.id}`]: true };
+  };
+  const done = () => { state.twinsSeen = animeTwins(state.entries, state.twinsKept).length; persist(); render(); };
+  if (!pairs.length) return dialog('TV copies of your anime', h('p', { className: 'muted' }, 'No TV title here looks like an anime you have from AniList.'));
+  dialog('TV copies of your anime',
+    h('p', { className: 'muted' }, `${pairs.length === 1 ? 'This TV title looks' : 'These TV titles look'} like anime you already have from AniList, usually because Trakt sent the show without saying it is anime. Removing a TV copy changes nothing on Trakt or AniList, and Orrery leaves that show out when it syncs with Trakt.`),
+    pairs.map(pair => h('div', { className: 'row twin' },
+      h('span', { className: 'grow' }, h('b', {}, pair.tv.title), h('span', { className: 'muted' }, ` TV · ${statusLabel(pair.tv.status, 'tv')}`), h('br'),
+        h('span', { className: 'muted' }, `AniList: ${pair.anime.title} · ${statusLabel(pair.anime.status, 'anime')}`)),
+      h('button', { className: 'danger', onclick: () => { drop(pair); done(); twinsDialog(); } }, 'Remove TV copy'),
+      h('button', { onclick: () => { state.twinsKept = { ...state.twinsKept, [pair.tv.key]: true }; done(); twinsDialog(); } }, 'Keep both'))),
+    pairs.length > 1 && h('div', { className: 'row' }, h('button', { className: 'danger', onclick: () => { pairs.forEach(drop); done(); closeDialog(); toast(`Removed ${pairs.length} TV copies`); } }, `Remove all ${pairs.length} TV copies`)));
 }
 
 function ago(time) {
@@ -2338,7 +2482,35 @@ function statsDialog() {
     bars('Scores (out of 10)', s.scores.map((n, i) => [String(i + 1), n]), 'columns'),
     bars('Finished each year', s.years),
     bars('By status', STATUSES.filter(x => s.statuses[x]).map(x => [statusLabel(x), s.statuses[x], `var(--${TONE[x]})`])),
-    bars('Genres', s.genres));
+    bars('Genres', s.genres),
+    reviewYears(state.entries).length > 0 && [h('h3', {}, 'Year in review'), h('div', { className: 'row wrap' },
+      reviewYears(state.entries).slice(0, 6).map(y => h('button', { type: 'button', onclick: () => reviewDialog(y) }, `${y} in review`)))]);
+}
+
+// ---- A year in review ----
+// What you finished in a year (by finish date): how many of each kind, the time it took, month by month, your
+// best-scored titles and the genres you watched most. Titles with no finish date are not counted.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function reviewDialog(year) {
+  const r = yearReview(state.entries, year);
+  const tile = (value, label) => h('div', {}, h('b', {}, value), h('span', { className: 'muted' }, label));
+  const years = reviewYears(state.entries);
+  const undated = Object.values(state.entries).filter(e => e.status === 'COMPLETED' && !e.completedAt).length;
+  dialog(`${year} in review`,
+    h('p', { className: 'review-lead' }, r.count
+      ? `You finished ${r.count} title${r.count === 1 ? '' : 's'} in ${year}${r.hours >= 1 ? `, about ${r.hours >= 48 ? `${Math.round(r.hours / 24)} days` : `${Math.round(r.hours)} hours`} of watching` : ''}.`
+      : `Nothing here has a finish date in ${year}.`),
+    h('div', { className: 'tiles' },
+      ...Object.entries(r.kinds).filter(([, n]) => n).map(([k, n]) => tile(n, PLURAL[k])),
+      r.episodes > 0 && tile(r.episodes, 'Episodes'), r.chapters > 0 && tile(r.chapters, 'Chapters'),
+      r.started > 0 && tile(r.started, 'Started'), r.mean > 0 && tile((r.mean / 10).toFixed(1), 'Mean score (out of 10)')),
+    bars('Finished each month', r.months.map((n, i) => [MONTHS[i], n]), 'columns'),
+    r.top.length > 0 && [h('h3', {}, 'Your highest scores'), h('ol', { className: 'review-top' }, r.top.map(e => h('li', {},
+      h('button', { type: 'button', className: 'link', onclick: () => editor(e.key, () => reviewDialog(year)) }, e.title),
+      h('span', { className: 'muted' }, ` ${KINDS[e.kind]} · ${showScore(convertScore(e.score, e.scoreFormat, state.scoreFormat), state.scoreFormat)}`))))],
+    bars('Most watched genres', r.genres),
+    undated > 0 && h('p', { className: 'muted' }, `${undated} completed title${undated === 1 ? ' has' : 's have'} no finish date, so ${undated === 1 ? 'it is' : 'they are'} not counted in any year.`),
+    years.length > 1 && h('div', { className: 'row wrap' }, years.filter(y => y !== year).slice(0, 5).map(y => h('button', { type: 'button', onclick: () => reviewDialog(y) }, `${y} in review`))));
 }
 
 function listsDialog() {
@@ -2358,8 +2530,14 @@ function listsDialog() {
   const input = h('input', { placeholder: 'New list name', required: true, 'aria-label': 'New list name' });
   dialog('Custom lists',
     state.customLists.map(name => h('div', { className: 'row' }, h('span', { className: 'grow' }, name),
-      h('button', { onclick: () => { const to = prompt('New name', name)?.trim(); if (to && to !== name) rename(name, to); } }, 'Rename'),
-      h('button', { className: 'danger', onclick: () => confirm(`Delete the list “${name}”? Its titles stay in your library.`) && rename(name, null) }, 'Delete'))),
+      h('button', { onclick: async () => {
+        const to = await askText(`Rename “${name}”`, 'New name', name, 'Rename');
+        if (to && to !== name) rename(name, to); else if (to !== null) listsDialog();
+      } }, 'Rename'),
+      h('button', { className: 'danger', onclick: async () => {
+        const ok = await ask(`Delete the list “${name}”?`, 'Its titles stay in your library.', 'Delete list', { danger: true });
+        if (ok) rename(name, null); else if (ok === false) listsDialog();
+      } }, 'Delete'))),
     h('form', { className: 'row', onsubmit: event => {
       event.preventDefault();
       const name = input.value.trim();
@@ -2735,10 +2913,78 @@ $('dialog').addEventListener('close', () => {
   if (history.state?.orrery === 'dialog') { skipPop++; history.back(); }
 });
 
+// ---- Keys, for a computer ----
+// / filters the list, N adds a title, the arrow keys move between titles, Enter opens one, + counts one more, F makes
+// it a favourite, [ and ] go to the previous or next list, and ? lists these. In a title's editor, + and − change the
+// episode or chapter count, and Ctrl+Enter (⌘+Enter on a Mac) saves.
+const KEYS = [['/', 'Filter your list'], ['N', 'Add a title'], ['← ↑ → ↓', 'Move between titles'], ['Enter', 'Open the title'],
+  ['+', 'One more episode or chapter (or Watched, or Start)'], ['F', 'Favourite or not'], ['[  ]', 'Previous or next list'],
+  ['+  −', 'In the editor: one more or one less'], ['Ctrl+Enter', 'In the editor: save'], ['Esc', 'Close a window'], ['?', 'These keys']];
+const keysDialog = () => dialog('Keys', h('dl', { className: 'keys' }, KEYS.map(([k, what]) => [h('dt', {}, h('kbd', {}, k)), h('dd', {}, what)])));
+const cardButtons = () => [...document.querySelectorAll('#results .card .open')].filter(b => b.offsetParent !== null);
+// The title in the given direction from the one with focus: the nearest one whose middle lies that way.
+function nextCard(from, key) {
+  const all = cardButtons();
+  if (!from || !all.includes(from)) return all[0];
+  const r = from.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const b of all) {
+    if (b === from) continue;
+    const q = b.getBoundingClientRect(), dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 - cy;
+    const along = { ArrowRight: dx, ArrowLeft: -dx, ArrowDown: dy, ArrowUp: -dy }[key];
+    const across = key === 'ArrowRight' || key === 'ArrowLeft' ? Math.abs(dy) : Math.abs(dx);
+    if (along < 4) continue;
+    // In a row, the next one along; between rows, the one most nearly above or below.
+    const score = along + across * (key === 'ArrowRight' || key === 'ArrowLeft' ? 4 : 1);
+    if (score < bestScore) { bestScore = score; best = b; }
+  }
+  // Right from the end of a row goes on to the start of the next one, and left goes back.
+  if (!best && (key === 'ArrowRight' || key === 'ArrowLeft')) best = all[all.indexOf(from) + (key === 'ArrowRight' ? 1 : -1)] || null;
+  return best;
+}
+const focusCard = key => requestAnimationFrame(() => document.querySelector(`#results .card[data-key="${CSS.escape(key)}"] .open`)?.focus({ preventScroll: false }));
 document.onkeydown = e => {
-  if ($('dialog').open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
+  if (e.altKey) return;
+  const d = $('dialog');
+  // In an open editor: + and − count, Ctrl+Enter saves.
+  if (d.open) {
+    const count = d.querySelector('form [name=progress]'), form = count?.form;
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && form) { e.preventDefault(); form.requestSubmit(); return; }
+    if (e.ctrlKey || e.metaKey || !count || e.target.closest?.('input, textarea, select')) return;
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); bump(count, 1); }
+    else if (e.key === '-' || e.key === '−' || e.key === '_') { e.preventDefault(); bump(count, -1); }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.target.closest?.('input, textarea, select')) return;
+  const here = e.target.closest?.('#results .card');
   if (e.key === '/') { e.preventDefault(); $('query').focus(); }
-  if (e.key === 'n' || e.key === 'N') { e.preventDefault(); addDialog(''); }
+  else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); addDialog(''); }
+  else if (e.key === '?') { e.preventDefault(); keysDialog(); }
+  else if (['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+    const next = nextCard(here?.querySelector('.open'), e.key);
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+    next.scrollIntoView({ block: 'nearest', behavior: reduced() ? 'auto' : 'smooth' });
+    // Near the end of what is drawn, draw more.
+    if (cardButtons().indexOf(next) > cardButtons().length - 8) showMore();
+  } else if ((e.key === '+' || e.key === '=') && here) {
+    const entry = state.entries[here.dataset.key], action = entry && cardAction(entry);
+    if (!action) return toast(`Nothing to count up on ${entry?.title || 'this title'}`);
+    e.preventDefault();
+    quick(entry.key, action[2]);
+    focusCard(entry.key);
+  } else if ((e.key === 'f' || e.key === 'F') && here) {
+    const entry = state.entries[here.dataset.key];
+    if (!entry) return;
+    e.preventDefault();
+    change(entry.key, { favourite: !entry.favourite });
+    focusCard(entry.key);
+  } else if (e.key === '[' || e.key === ']') {
+    const all = tabs(), at = all.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+    const to = all[at + (e.key === ']' ? 1 : -1)];
+    if (to) { e.preventDefault(); to.click(); }
+  }
 };
 // Zooming is off. Android follows the viewport line in index.html and the touch-action rules in style.css; Safari on
 // iPhone and iPad ignores both for pinches, so its pinch gesture is cancelled here, as is a trackpad pinch on a computer
@@ -2772,6 +3018,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) navi
 
 try {
   state = { ...blank(), ...await load() };
+  rev = state.rev || 0;
+  base = snapshot();
   // The Friends list is new: it shows once by itself, and can be turned off in Settings like the other extra lists.
   if (!state.friendsShown) { state.friendsShown = true; if (!state.showLists.includes('friends')) state.showLists = [...state.showLists, 'friends']; }
 } catch {
@@ -2786,7 +3034,7 @@ await finishTraktSignIn();
 {
   const { kind, status, list, favourite, upnext, friends, home } = filter;
   const left = new URLSearchParams(location.search);
-  if (['do', 'list', 'open'].some(k => left.has(k))) history.replaceState(null, '', location.pathname + location.hash);
+  if (['do', 'list', 'open', 'share'].some(k => left.has(k))) history.replaceState(null, '', location.pathname + location.hash);
   // Orrery places the page itself. Left to the browser, stepping through these history entries (a swipe back to the
   // first list, a window closing) would also put the page back where it was scrolled then, so the titles jumped.
   history.scrollRestoration = 'manual';
@@ -2796,6 +3044,8 @@ await finishTraktSignIn();
   if (launchAsk.get('do') === 'add') addDialog('');
   else if (launchAsk.get('do') === 'search') $('query').focus();
   else if (launchAsk.get('open')) openFromAlert(launchAsk.get('open'));
+  // Shared from another app (Android's share menu, with Orrery installed from Chrome): search for what was shared.
+  else if (launchAsk.has('share')) addDialog(sharedQuery({ title: launchAsk.get('title') || '', text: launchAsk.get('text') || '', url: launchAsk.get('url') || '' }));
 }
 // Once: Completed shows and seasons that an earlier Trakt sync set back to 0 episodes get their full count back, and
 // go to Trakt dated the day you finished them.
@@ -2807,5 +3057,14 @@ if (!state.traktRepaired) {
   }
   await persist();
   render();
+}
+// In January, last year's review is offered once.
+{
+  const last = new Date().getFullYear() - 1;
+  if (new Date().getMonth() === 0 && state.reviewShown !== last && reviewYears(state.entries).includes(last)) {
+    state.reviewShown = last;
+    persist();
+    setTimeout(() => toast(`Your ${last} in review is ready`, [['Open', () => reviewDialog(last)]]), 1500);
+  }
 }
 tick();

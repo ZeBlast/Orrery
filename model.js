@@ -212,6 +212,8 @@ export function mediaFromTmdb(type, d, season = null) {
     country: d.origin_country?.[0] || d.production_countries?.[0]?.iso_3166_1 || '',
     genres: tmdbGenres((d.genres || []).map(g => g.name), words),
     tags: words.slice(0, 12),
+    // Whether TMDB files it under Animation, which helps tell an anime from a live-action show of the same name.
+    animation: (d.genres || []).some(g => g.name === 'Animation'),
     studios: (type === 'tv' && d.networks?.length ? d.networks : d.production_companies || []).slice(0, 3).map(n => n.name),
     total: type === 'movie' ? 1 : (s ? s.episode_count : d.number_of_episodes) || null, volumes: null,
     duration: d.runtime || d.episode_run_time?.[0] || d.last_episode_to_air?.runtime || null,
@@ -269,12 +271,17 @@ export function behind(e) {
 const FOLLOWING = ['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED'];
 export const isUpNext = (e, now = Date.now()) => FOLLOWING.includes(e.status) && !e.hidden && (behind(e) > 0 || nextAt(e) > now - 864e5);
 
+// Text as a search compares it: no accents (Pokemon finds Pokémon), no capitals, and punctuation and spacing that do
+// not matter (Re:Zero finds Re: Zero, and Kaguya-sama finds Kaguya sama).
+export const fold = text => String(text ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/[’'`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 // Titles compare the way people read them: Season 2 before Season 10, and capitals do not matter.
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 export const compareTitles = (a, b) => byName.compare(a.title, b.title);
 
 export function select(entries, f, format) {
-  const q = (f.query || '').trim().toLowerCase();
+  const q = fold(f.query || '');
   const list = Object.values(entries).filter(e =>
     (!f.kind || e.kind === f.kind) &&
     (!f.status || (e.status === f.status && !e.hidden)) &&
@@ -284,7 +291,7 @@ export function select(entries, f, format) {
     (!f.genres?.length || f.genres.every(g => e.genres.includes(g))) &&
     (!f.year || e.year === Number(f.year)) &&
     (!f.country || e.country === f.country) &&
-    (!q || [e.title, ...e.titles, ...e.studios, ...e.tags, e.notes].some(t => t.toLowerCase().includes(q))));
+    (!q || [e.title, ...e.titles, ...e.studios, ...e.tags, e.notes].some(t => fold(t).includes(q))));
   const value = {
     title: () => 0, score: e => convertScore(e.score, e.scoreFormat, 'POINT_100'), progress: e => e.progress,
     updated: e => e.updatedAt, added: e => e.addedAt, started: e => e.startedAt, completed: e => e.completedAt,
@@ -388,4 +395,106 @@ export function animeSeason(date = new Date(), shift = 0) {
   i = ((i % 4) + 4) % 4;
   const name = SEASONS[i];
   return { season: name, year, label: `${name[0]}${name.slice(1).toLowerCase()} ${year}` };
+}
+
+
+// ---- Two windows of Orrery at once ----
+// Each window saves the whole library. When another window has saved since this one last read it, the two are
+// combined: what this window changed (compared with the copy it last read) is laid over what the other one saved.
+// Titles and the maps of waiting changes are combined key by key, so both windows' edits survive.
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const plainObject = v => v && typeof v === 'object' && !Array.isArray(v);
+function overlay(stored = {}, mine = {}, base = {}) {
+  const out = { ...stored };
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(base)])) {
+    if (same(mine[k], base[k])) continue;
+    if (mine[k] === undefined) delete out[k];
+    else out[k] = mine[k];
+  }
+  return out;
+}
+export function mergeStates(stored, mine, base) {
+  const out = { ...stored };
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(base)])) {
+    if (k === 'rev' || same(mine[k], base[k])) continue;
+    if (plainObject(mine[k]) && plainObject(base[k]) && plainObject(stored[k]) && ['entries', 'deleted', 'outbox', 'traktOutbox', 'traktLists', 'traktListKeys', 'twinsKept', 'traktSkip'].includes(k))
+      out[k] = overlay(stored[k], mine[k], base[k]);
+    else if (mine[k] === undefined) delete out[k];
+    else out[k] = mine[k];
+  }
+  return out;
+}
+
+// ---- Anime that came in from Trakt as a TV show ----
+// Trakt marks anime with a genre, but only in some of what it sends, so an anime can arrive as a TV title beside the
+// same show from AniList. A TV title counts as a likely copy when one of its names matches one of an AniList anime's
+// (seasons and parts left off), and TMDB does not say it is live action.
+const baseName = t => fold(t).replace(/\b(season|part|cour)\s*\d+\b.*$/, '').replace(/\b(\d+)(st|nd|rd|th) season\b.*$/, '').replace(/\s+\d+$/, '').trim();
+export function animeTwins(entries, kept = {}) {
+  const anime = new Map();
+  for (const e of Object.values(entries)) if (e.source === 'anilist' && e.kind === 'anime')
+    for (const t of [e.title, ...e.titles]) { const n = baseName(t); if (n.length > 1 && !anime.has(n)) anime.set(n, e); }
+  const out = [];
+  for (const e of Object.values(entries)) {
+    if (e.source !== 'tmdb' || e.kind !== 'tv' || kept[e.key]) continue;
+    // Known to be live action: animation is not ticked on TMDB and it is not from Japan, nor tagged anime.
+    if (e.fetchedAt && e.animation === false && e.country !== 'JP' && !e.tags?.includes('anime')) continue;
+    const names = [e.title, ...(e.titles || [])].map(baseName).filter(n => n.length > 1);
+    const twin = names.map(n => anime.get(n)).find(Boolean);
+    if (twin) out.push({ tv: e, anime: twin });
+  }
+  return out.sort((a, b) => compareTitles(a.tv, b.tv));
+}
+
+// ---- A year in review ----
+// What you finished in a year (by finish date), the time it took, your best-scored titles and the genres you watched most.
+export function yearReview(entries, year) {
+  const y = String(year);
+  const done = Object.values(entries).filter(e => e.status === 'COMPLETED' || e.status === 'REPEATING' ? String(e.completedAt || '').startsWith(y) : false);
+  const kinds = { anime: 0, manga: 0, tv: 0, movie: 0 };
+  let minutes = 0, episodes = 0, chapters = 0;
+  const genres = {}, months = Array(12).fill(0);
+  for (const e of done) {
+    kinds[e.kind]++;
+    const n = e.kind === 'movie' ? 1 : e.total || e.progress || 0;
+    if (e.kind === 'manga') chapters += n;
+    else { if (e.kind !== 'movie') episodes += n; minutes += n * (e.duration || 0); }
+    for (const g of e.genres || []) genres[g] = (genres[g] || 0) + 1;
+    const m = Number(String(e.completedAt).slice(5, 7));
+    if (m >= 1 && m <= 12) months[m - 1]++;
+  }
+  const scored = done.filter(e => e.score).sort((a, b) => convertScore(b.score, b.scoreFormat, 'POINT_100') - convertScore(a.score, a.scoreFormat, 'POINT_100') || compareTitles(a, b));
+  const started = Object.values(entries).filter(e => String(e.startedAt || '').startsWith(y)).length;
+  return {
+    year: Number(y), count: done.length, kinds, episodes, chapters, hours: minutes / 60, started, months,
+    top: scored.slice(0, 5), genres: Object.entries(genres).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5),
+    mean: scored.length ? scored.reduce((s, e) => s + convertScore(e.score, e.scoreFormat, 'POINT_100'), 0) / scored.length : 0
+  };
+}
+// The years that have something finished in them, newest first.
+export const reviewYears = entries => [...new Set(Object.values(entries).map(e => /^\d{4}/.test(e.completedAt || '') && (e.status === 'COMPLETED' || e.status === 'REPEATING') ? Number(e.completedAt.slice(0, 4)) : null).filter(Boolean))].sort((a, b) => b - a);
+
+// ---- Shared to Orrery from another app ----
+// What to search for when a page or an app shares something with Orrery: the name in a link from a site Orrery knows
+// (AniList, MyAnimeList, TMDB, Trakt, Letterboxd), else the shared title or text with the site's name and "Check out"
+// wording taken off. Whatever it finds is only put in the search box, where it can be changed.
+const SITES = 'IMDb|Crunchyroll|Netflix|Letterboxd|Trakt|AniList|MyAnimeList|TMDB|The Movie Database(?: \\(TMDB\\))?|JustWatch|Prime Video|Amazon|Disney\\+|HBO Max|Max|Hulu|HIDIVE|YouTube|Apple TV\\+?|Paramount\\+|Peacock|Google';
+const siteTail = new RegExp(`(?:\\s+[-–—|·]\\s+|\\s*[|·]\\s*)(?:${SITES})\\b.*$`, 'i');
+function slugFrom(link) {
+  try {
+    const u = new URL(link), parts = u.pathname.split('/').filter(Boolean), host = u.hostname.replace(/^www\./, '');
+    let slug = '';
+    if (/(^|\.)anilist\.co$|(^|\.)myanimelist\.net$/.test(host) && /^(anime|manga)$/.test(parts[0])) slug = parts[2] || '';
+    else if (/(^|\.)themoviedb\.org$/.test(host) && /^(tv|movie)$/.test(parts[0])) slug = (parts[1] || '').replace(/^\d+-?/, '');
+    else if (/(^|\.)trakt\.tv$/.test(host) && /^(shows|movies)$/.test(parts[0])) slug = (parts[1] || '').replace(/-\d{4}$/, '');
+    else if (/(^|\.)letterboxd\.com$/.test(host) && parts[0] === 'film') slug = parts[1] || '';
+    return decodeURIComponent(slug).replace(/[-_]+/g, ' ').trim();
+  } catch { return ''; }
+}
+const cleanShared = t => String(t || '').replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim()
+  .replace(/^(?:check out|watch|watching|i'm watching|i am watching)\s+(.+?)(?:\s+on\s+[\w+. ]+)?[!.]*$/i, '$1')
+  .replace(siteTail, '').replace(/\s*\((?:TV (?:Series|Mini Series|Movie)[^)]*|\d{4}[^)]*)\)\s*/gi, ' ').replace(/^["“]|["”]$/g, '').trim();
+export function sharedQuery({ title = '', text = '', url = '' } = {}) {
+  const links = [url, ...(String(text).match(/https?:\/\/\S+/g) || [])].filter(Boolean);
+  return links.map(slugFrom).find(Boolean) || cleanShared(title) || cleanShared(text) || '';
 }
