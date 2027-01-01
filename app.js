@@ -1102,6 +1102,8 @@ function render() {
   } else {
   $('results').className = state.view === 'compact' ? 'grid compact' : state.view;
   $('results').replaceChildren(...visible.slice(0, shown).map(cardFor));
+  // The first screens of posters load at once rather than waiting to be scrolled to.
+  for (const img of [...$('results').querySelectorAll('.card img')].slice(0, 12)) img.loading = 'eager';
   if (focused) $('results').querySelector(`[data-key="${CSS.escape(focused.dataset.key)}"] ${wasStep ? '.step' : '.open'}`)?.focus({ preventScroll: true });
   $('more').hidden = visible.length <= shown;
   $('empty').hidden = all.length > 0;
@@ -1149,6 +1151,29 @@ function render() {
   } catch { /* the view is just not remembered */ }
   syncMark();
   trackView();
+  warmLists();
+}
+
+// ---- Lists ready before you get there ----
+// The first titles of the other lists are drawn ahead, with their posters loaded and decoded, the lists beside the
+// open one first. A swipe or a tap then shows them filled in at once instead of blank for a moment.
+let warmTimer = 0;
+function warmLists() {
+  clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => (window.requestIdleCallback || (run => run()))(() => {
+    const all = tabs(), at = all.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+    const order = [all[at + 1], all[at - 1], ...all.filter((_, i) => Math.abs(i - at) > 1)].filter(Boolean);
+    order.forEach((tab, n) => {
+      const patch = JSON.parse(tab.dataset.patch);
+      if (patch.friends || patch.home) return;
+      const f = { ...filter, status: '', list: '', favourite: false, upnext: false, friends: false, home: false, ...patch };
+      Object.assign(f, sortFor(listKey(f)));
+      for (const e of select(state.entries, f, state.scoreFormat).slice(0, n < 2 ? 24 : 8)) {
+        const img = cardFor(e).querySelector('img');
+        if (img && !img.dataset.warm) { img.dataset.warm = '1'; img.loading = 'eager'; img.decode?.().catch(() => {}); }
+      }
+    });
+  }, { timeout: 1500 }), 300);
 }
 
 // ---- Sync you can see ----
@@ -2439,7 +2464,8 @@ function peek(tab, way) {
     : f.friends
     ? h('div', { id: 'peek', className: 'feed', 'aria-hidden': 'true' }, feedView(8))
     : h('div', { id: 'peek', className: state.view === 'compact' ? 'grid compact' : state.view, 'aria-hidden': 'true' },
-      select(state.entries, f, state.scoreFormat).slice(0, 24).map(card));
+      // The titles drawn ahead for this list are used here, and stay when the list opens, so they never redraw blank.
+      select(state.entries, f, state.scoreFormat).slice(0, 24).map(e => { const el = cardFor(e); return el.isConnected ? card(e) : el; }));
   // A list scrolled down goes back to its top when the next list opens, so the next list waits where it will sit then:
   // nothing moves when the finger lets go.
   box.style.top = `${results.offsetTop + scrollY}px`;
