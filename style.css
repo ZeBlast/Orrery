@@ -28,13 +28,20 @@ input, select, button, textarea { font:inherit; color:inherit; }
 input:not([type=checkbox]), select, textarea { background:var(--bg); border:1px solid var(--edge); border-radius:10px; padding:7px 11px; min-width:0; }
 input:invalid:not(:placeholder-shown) { border-color:var(--danger); }
 input::placeholder { color:var(--muted); }
-input[type=checkbox] { accent-color:var(--accent); }
+/* Checkboxes are Orrery's own switches: a track with a knob that slides across when it turns on. */
+input[type=checkbox] { appearance:none; -webkit-appearance:none; flex:none; position:relative; width:38px; height:22px; border-radius:99px; border:1px solid var(--edge); background:var(--raised); cursor:pointer; vertical-align:middle;
+  transition:background-color .2s, border-color .2s; }
+input[type=checkbox]::after { content:''; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:var(--muted); transition:translate .22s cubic-bezier(.2,.8,.2,1), background-color .2s; }
+input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }
+input[type=checkbox]:checked::after { translate:16px 0; background:var(--on-accent); }
+input[type=checkbox]:disabled { opacity:.5; cursor:default; }
 button { background:var(--raised); border:1px solid var(--edge); border-radius:99px; padding:7px 14px; cursor:pointer; transition:border-color .15s, box-shadow .15s; }
-button:hover { border-color:var(--accent); }
+/* Only a mouse hovers: on a touch screen a tapped button would keep its lit border until the next tap elsewhere. */
+@media (hover:hover) { button:hover { border-color:var(--accent); } }
 button:disabled { opacity:.5; cursor:default; }
 a { color:var(--accent); }
 .primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:700; }
-.primary:hover { box-shadow:0 0 16px color-mix(in srgb, var(--accent) 60%, transparent); }
+@media (hover:hover) { .primary:hover { box-shadow:0 0 16px color-mix(in srgb, var(--accent) 60%, transparent); } }
 .danger { color:var(--danger); }
 .gold { fill:var(--gold); }
 .fav { color:var(--dropped); }
@@ -457,10 +464,11 @@ header { padding-left:max(20px,env(safe-area-inset-left)); padding-right:max(20p
 @media (pointer:coarse) {
   button, input:not([type=checkbox]), select { min-height:44px; min-width:44px; }
   input:not([type=checkbox]), select, textarea, .fields label > :not(span) { font-size:16px; }
-  input[type=checkbox] { width:20px; height:20px; }
+  input[type=checkbox] { width:42px; height:26px; }
+  input[type=checkbox]::after { width:20px; height:20px; }
   input[type=date] { appearance:none; -webkit-appearance:none; display:block; width:100%; }
   summary, .check { min-height:44px; }
-  summary { line-height:44px; }
+  summary { line-height:1.35; padding:12px 0; }
   .about a, footer a { display:inline-block; line-height:44px; min-width:44px; }
   .chips button { padding:2px 14px; }
   .toggle { min-height:40px; }
@@ -680,3 +688,80 @@ button.link { background:none; border:0; padding:0; min-height:0; color:var(--ac
 #results .card:has(.open:focus-visible) { outline:3px solid var(--accent); outline-offset:3px; }
 #results .card .open:focus-visible { outline:none; }
 .columns:has(> div:nth-child(12)) { grid-template-columns:repeat(12,1fr); gap:4px; }
+
+/* ---- Motion and menus round ---- */
+/* Going from one window to another (More to Settings, the hold menu to the editor) the new window grows out of the
+   old one; the script runs it, so nothing here but the layer it needs. */
+dialog.swapping { overflow:hidden; }
+/* Orrery's questions, and pickers for a choice, open in a second window over the one they were asked from. */
+#ask { z-index:1; }
+#ask .pick-list { display:flex; flex-direction:column; gap:6px; }
+#ask .pick-list button { display:flex; justify-content:space-between; align-items:center; text-align:left; border-radius:12px; width:100%; }
+#ask .pick-list button[aria-pressed=true]::after { content:'✓'; }
+#ask.long-pick .pick-list { max-height:min(60vh, 520px); overflow:auto; padding-right:2px; }
+/* A setting with a few choices shows them all as buttons; one with many opens a list to pick from. */
+.choice { display:flex; flex-wrap:wrap; gap:6px; }
+.choice button { padding:6px 14px; }
+.picker { display:flex; justify-content:space-between; align-items:center; gap:10px; width:100%; text-align:left; border-radius:10px; background:var(--bg); font-size:inherit; }
+.picker::after { content:''; width:8px; height:8px; border:solid currentColor; border-width:0 2px 2px 0; rotate:45deg; translate:0 -2px; opacity:.7; flex:none; }
+.fields label .choice, .fields label .picker { color:var(--text); font-size:14px; }
+
+/* The toast leaves the way it came, and can be swiped away sideways. Ones with a button show how long they stay. */
+#toast { touch-action:pan-y; translate:var(--toast-x, 0) 0; overflow:hidden; }
+#toast.dragging { transition:none; }
+#toast.settle { transition:translate .22s cubic-bezier(.2,.8,.2,1), opacity .22s; }
+#toast.out { animation:toast-out .2s ease-in forwards; }
+@keyframes toast-out { to { opacity:0; translate:var(--toast-x, 0) 16px; } }
+#toast.away { transition:translate .2s ease-in, opacity .2s ease-in; opacity:0; }
+#toast.timed::after { content:''; position:absolute; left:16px; right:16px; bottom:0; height:2px; border-radius:2px; background:color-mix(in srgb, var(--accent) 60%, transparent);
+  transform-origin:left; animation:toast-time var(--toast-ms, 8s) linear forwards; }
+#toast.timed:hover::after, #toast.dragging::after { animation-play-state:paused; }
+@keyframes toast-time { to { scale:0 1; } }
+
+/* The type buttons share one highlight that glides to the type picked, like the list highlight does. */
+#kinds { position:relative; }
+#kinds button { position:relative; z-index:1; transition:color .2s; }
+#kinds button[aria-pressed=true] { background:transparent !important; border-color:transparent !important; }
+#kinds .kind-pill { position:absolute; left:0; top:0; z-index:0; border-radius:99px; background:var(--accent); pointer-events:none; }
+
+/* A right click on a computer opens the quick menu where the mouse is, as a small menu, not a window mid-screen. */
+dialog.popup { position:fixed; margin:0; inset:auto; left:var(--at-x); top:var(--at-y); width:min(360px, calc(100vw - 16px)); max-height:calc(100dvh - 16px); padding:14px;
+  border-radius:14px; box-shadow:0 12px 40px #000a, 0 0 0 1px var(--line); transform-origin:var(--from-x, 0) var(--from-y, 0); }
+dialog.popup[open] { animation:pop-in .16s cubic-bezier(.2,.8,.2,1); }
+dialog.popup.closing { animation:pop-out .12s ease-in forwards; }
+@keyframes pop-in { from { opacity:0; scale:.94; } }
+@keyframes pop-out { to { opacity:0; scale:.96; } }
+dialog.popup::backdrop { background:#0406101f; }
+dialog.popup > * + * { margin-top:10px; }
+dialog.popup .head h2 { font-size:20px; line-height:1.2; }
+dialog.popup .head button { width:32px; height:32px; padding:0; flex:none; }
+dialog.popup .menu-list button, dialog.popup .pick-list button { text-align:left; }
+
+/* Settings' row of parts stays at the top while Settings scrolls, marks the part in view, and fades at an edge that has more. */
+.jump-wrap { position:sticky; z-index:2; top:var(--jump-top, 0); background:var(--panel); margin:4px -4px 0 !important; padding:6px 4px 8px; }
+.jump-wrap .settings-jump { margin-top:0 !important; --fl:0px; --fr:0px; mask-image:linear-gradient(90deg, transparent, #000 var(--fl), #000 calc(100% - var(--fr)), transparent); }
+.settings-jump.more-left { --fl:28px; } .settings-jump.more-right { --fr:28px; }
+.settings-jump button { transition:background-color .2s, color .2s, border-color .2s; }
+.settings-jump button[aria-current=true] { background:color-mix(in srgb, var(--accent) 22%, transparent); border-color:var(--accent); color:var(--text); }
+@media (min-width:701px) and (min-height:501px) { .jump-wrap { top:-20px; padding-top:14px; margin-top:0 !important; } }
+
+@media (max-width:700px), (max-height:500px) {
+  /* A sheet slides up from the bottom edge, solid the whole way, and back down when it closes. */
+  dialog.sheet[open] { animation:sheet-up .3s cubic-bezier(.2,.8,.2,1); }
+  dialog.sheet.closing { animation:sheet-down .2s cubic-bezier(.4,0,1,1) forwards; }
+  @keyframes sheet-up { from { translate:0 100%; } }
+  @keyframes sheet-down { to { translate:0 100%; } }
+  /* The handle says a sheet can be pulled down to close. */
+  dialog.sheet > .head { position:relative; padding-top:22px; }
+  dialog.sheet > .head::before { content:''; position:absolute; top:8px; left:50%; width:40px; height:5px; border-radius:3px; translate:-50% 0; background:var(--edge); }
+}
+/* The sort's own list opens on a tap; the select behind it is for the keyboard. */
+.sort-pick { cursor:pointer; }
+.sort-pick select { pointer-events:none; }
+/* A window that grows out of a title or shrinks back into it draws only its own motion. */
+dialog.growing[open], dialog.shrinking { animation:none; }
+dialog.shrinking::backdrop { animation:dim .24s ease-in reverse forwards; }
+/* The question window has no handle: it closes with its buttons, ✕ or a tap outside. */
+#ask.sheet > .head { padding-top:max(10px, env(safe-area-inset-top)); }
+#ask.sheet > .head::before { display:none; }
+@media (max-width:700px), (max-height:500px) { #ask.sheet > .head { padding-top:14px; } }

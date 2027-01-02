@@ -3,7 +3,7 @@
 // A new version arrives as a new CACHE name: the browser sees this file change, saves the whole new set in the
 // background, and Orrery offers to reload. So CACHE goes up with every change to the app (GitHub checks this).
 importScripts('alerts.js');
-const CACHE = 'orrery-shell-v19';
+const CACHE = 'orrery-shell-v20';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'dom.js', 'library.js', 'anilist-sync.js', 'trakt-sync.js', 'reviews.js', 'keys.js', 'api.js', 'model.js', 'store.js', 'trakt.js', 'alerts.js', 'sky.js', 'icon.svg', 'tmdb.svg',
   'icon-180.png', 'icon-512.png', 'manifest.webmanifest', 'fonts/manrope-latin-wght-normal.woff2', 'fonts/cormorant-latin-wght-italic.woff2'];
 

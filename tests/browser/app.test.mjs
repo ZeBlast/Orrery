@@ -137,9 +137,124 @@ t('renaming a list uses Orrery\'s own window', async () => {
   await sleep(300);
   await page.evaluate(() => [...document.querySelectorAll('#dialog button')].find(b => b.textContent === 'Rename').click());
   await sleep(300);
-  const input = await page.$('#dialog .ask-text input');
+  const input = await page.$('#ask .ask-text input');
   assert.ok(input, 'a rename box shows');
   await input.evaluate(i => i.select()); await page.keyboard.type('New name'); await page.keyboard.press('Enter'); await sleep(500);
   assert.deepEqual((await stored(page)).customLists, ['New name']);
+  await page.close();
+});
+
+// ---- Motion and menus ----
+const tapAt = async (page, sel, text) => {
+  const at = await page.evaluate((sel, text) => {
+    const el = [...document.querySelectorAll(sel)].find(e => e.offsetParent && (!text || e.textContent.trim() === text));
+    if (!el) return null;
+    const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  }, sel, text);
+  assert.ok(at, `${sel} ${text || ''} shows`);
+  await page.touchscreen.tap(at.x, at.y);
+};
+const hold = async (page, i = 0) => {
+  const box = await (await page.$$('#results .card'))[i].boundingBox();
+  await page.touchscreen.touchStart(box.x + 30, box.y + 30); await sleep(700); await page.touchscreen.touchEnd(); await sleep(400);
+};
+
+t('a question asked from Settings opens over it, and Cancel leaves Settings where it was', async () => {
+  const page = await open(env);
+  await tapAt(page, '#menu'); await sleep(400);
+  await tapAt(page, '#dialog button', 'Settings'); await sleep(500);
+  await page.evaluate(() => { const d = $dialog(); d.scrollTo(0, d.scrollHeight); function $dialog() { return document.getElementById('dialog'); } }); await sleep(300);
+  const y = await page.$eval('#dialog', d => d.scrollTop);
+  await tapAt(page, '#dialog button.danger', 'Erase everything'); await sleep(400);
+  assert.equal(await page.$eval('#ask', d => d.open), true, 'the question has its own window');
+  assert.equal(await page.$eval('#dialog', d => d.open), true, 'Settings stays open behind it');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Cancel', 'Cancel is the button Enter would press');
+  await tapAt(page, '#ask button', 'Cancel'); await sleep(400);
+  assert.equal(await page.$eval('#ask', d => d.open), false);
+  assert.equal(await page.$eval('#dialog', d => d.scrollTop), y, 'Settings is still scrolled to Erase');
+  assert.ok(Object.keys((await stored(page)).entries).length > 0, 'nothing was erased');
+  assert.deepEqual(page.errors, []);
+  await page.close();
+});
+
+t('going from More to Settings moves, rather than swapping in one frame', async () => {
+  const page = await open(env);
+  await tapAt(page, '#menu'); await sleep(400);
+  await tapAt(page, '#dialog button', 'Settings');
+  const moving = await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(document.getElementById('dialog').getAnimations().length))));
+  assert.ok(moving > 0, 'the new window grows out of the sheet');
+  await page.close();
+});
+
+t('a title that leaves the list fades out and the others glide up', async () => {
+  const page = await open(env);
+  const first = (await shownKeys(page))[0];
+  await hold(page, 0);
+  await tapAt(page, '#dialog .status-chips button', 'Completed');
+  const seen = await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r({
+    ghosts: document.querySelectorAll('body > .card[aria-hidden=true]').length,
+    gliding: [...document.querySelectorAll('#results .card')].filter(c => c.getAnimations().length).length }))));
+  assert.ok(seen.ghosts >= 1, 'the title that left fades out where it was');
+  assert.ok(seen.gliding >= 1, 'the titles after it glide into place');
+  await sleep(600);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('body > .card').length), 0, 'nothing is left behind');
+  assert.ok(!(await shownKeys(page)).includes(first));
+  await page.close();
+});
+
+t('a message at the bottom can be swiped away', async () => {
+  const page = await open(env);
+  await tapAt(page, '#results .card .step', '+1'); await sleep(400);
+  assert.equal(await page.$eval('#toast', t => t.hidden), false);
+  const box = await (await page.$('#toast span')).boundingBox();
+  const y = box.y + box.height / 2;
+  await page.touchscreen.touchStart(box.x + 10, y);
+  for (let i = 1; i <= 8; i++) { await page.touchscreen.touchMove(box.x + 10 + i * 20, y); await sleep(16); }
+  await page.touchscreen.touchEnd(); await sleep(400);
+  assert.equal(await page.$eval('#toast', t => t.hidden), true);
+  await page.close();
+});
+
+t('tapping a list on a phone pages across like a swipe', async () => {
+  const page = await open(env);
+  await tapAt(page, '#lists button', (await page.evaluate(() => [...document.querySelectorAll('#lists button')].find(b => /^Completed/.test(b.textContent.trim())).textContent.trim())));
+  assert.ok(await page.evaluate(() => !!document.getElementById('peek')), 'the next list comes in beside the open one');
+  await sleep(600);
+  assert.match(await page.$eval('#lists [aria-pressed=true]', b => b.textContent.trim()), /^Completed/);
+  assert.equal(await page.evaluate(() => !!document.getElementById('peek')), false);
+  await page.close();
+});
+
+t('the sort opens Orrery\'s own list of choices', async () => {
+  const page = await open(env);
+  await tapAt(page, '.sort-pick'); await sleep(400);
+  assert.equal(await page.$eval('#ask', d => d.open && !!d.querySelector('.pick-list')), true);
+  await tapAt(page, '#ask .pick-list button', 'Title'); await sleep(400);
+  assert.equal(await page.$eval('#sort', s => s.value), 'title');
+  assert.equal(await page.$eval('#ask', d => d.open), false);
+  await page.close();
+});
+
+t('a right click on a computer opens a small menu at the mouse', async () => {
+  const page = await open(env, { width: 1280, height: 800 });
+  await goToList(page, 'Watching');
+  const box = await (await page.$$('#results .card'))[1].boundingBox();
+  const x = box.x + 40, y = box.y + 60;
+  await page.mouse.click(x, y, { button: 'right' }); await sleep(300);
+  const r = await page.$eval('#dialog', d => { const b = d.getBoundingClientRect(); return { popup: d.classList.contains('popup'), x: b.x, y: b.y, w: b.width }; });
+  assert.ok(r.popup, 'a menu, not a window');
+  assert.ok(Math.abs(r.x - x) < 2 && Math.abs(r.y - y) < 2, `at the mouse (${r.x}, ${r.y} for ${x}, ${y})`);
+  assert.ok(r.w <= 360);
+  await page.close();
+});
+
+t('Settings keeps its row of parts in view and marks the part you are in', async () => {
+  const page = await open(env);
+  await tapAt(page, '#menu'); await sleep(400);
+  await tapAt(page, '#dialog button', 'Settings'); await sleep(500);
+  await page.evaluate(() => { const d = document.getElementById('dialog'); d.scrollTo(0, d.scrollHeight); }); await sleep(400);
+  const row = await page.$eval('#dialog .settings-jump', n => ({ top: n.getBoundingClientRect().top, on: n.querySelector('[aria-current=true]')?.textContent }));
+  assert.ok(row.top < 160, `the row stays near the top (${row.top})`);
+  assert.equal(row.on, 'Erase');
   await page.close();
 });

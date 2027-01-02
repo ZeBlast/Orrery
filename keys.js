@@ -33,7 +33,8 @@ export function nextCard(from, key) {
 }
 export const focusCard = key => requestAnimationFrame(() => document.querySelector(`#results .card[data-key="${CSS.escape(key)}"] .open`)?.focus({ preventScroll: false }));
 document.onkeydown = e => {
-  if (e.altKey) return;
+  // A question or a picker over the window answers its own keys.
+  if (e.altKey || $('ask')?.open) return;
   const d = $('dialog');
   // In an open editor: + and − count, Ctrl+Enter saves.
   if (d.open) {

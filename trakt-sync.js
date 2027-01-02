@@ -337,7 +337,6 @@ export async function resendHistory() {
   const list = historyBehind(Object.values(state.entries));
   if (!list.length) return toast('Trakt already shows everything watched here.');
   const ok = await ask(`Send the watch history of ${list.length} title${list.length === 1 ? '' : 's'} to Trakt again?`, 'Episodes and movies Trakt does not show go into your Trakt history, dated the day you finished each title where there is one.', 'Send again');
-  if (ok === false) settings();
   if (!ok) return;
   for (const e of list) {
     state.entries[e.key] = { ...e, trakt: { ...e.trakt, ep: e.traktSeen.ep, plays: e.traktSeen.plays, fresh: true } };
@@ -355,7 +354,6 @@ export async function sendAllToTrakt() {
   if (!list.length) return toast('Every movie and show here is already on Trakt.');
   const ok = await ask(`Send ${list.length} movie${list.length === 1 ? '' : 's'} and show${list.length === 1 ? '' : 's'} to Trakt?`,
     'Watched episodes and movies go into your Trakt history, with the date you finished them where there is one, and Planning goes on your watchlist.', 'Send to Trakt');
-  if (ok === false) settings();
   if (!ok) return;
   for (const e of list) queueTrakt(e.key, 'save', e);
   flushTrakt().then(ok => toast(ok ? `Sent ${list.length} title${list.length === 1 ? '' : 's'} to Trakt` : 'Some titles could not be sent to Trakt yet. Orrery will try again.'));

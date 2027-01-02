@@ -3,7 +3,7 @@ import { aniListAiring, aniListExtras, friendsFeed, searchAniList, searchAniList
 import { STATUS_LISTS, historyBehind, traktClientIdFrom, traktSeasons } from './trakt.js';
 import { startSky } from './sky.js';
 import { load } from './store.js';
-import { $, h, toast } from './dom.js';
+import { $, h, hideToast, toast, toastBox } from './dom.js';
 import { base, blank, persist, state, setState, loadLibrary } from './library.js';
 import { REFUSALS, finishSignIn, flushOutbox, flushing, goneDialog, goneTitles, importDialog, queue, signIn, signOut, signedIn, stuckChanges, sync, syncing } from './anilist-sync.js';
 import { STAYS_WORDS, TRAKT_GROUP_WORDS, finishTraktSignIn, flushTrakt, queueTrakt, resendHistory, sendAllToTrakt, setStatusList, statusListOn, staysHere, traktFlushing, traktOn, traktSignIn, traktSignOut, unsentToTrakt } from './trakt-sync.js';
@@ -94,6 +94,7 @@ export function change(key, patch, keep) {
   state.entries[key] = after;
   queue(key, 'save', { fav: after.favourite !== before.favourite });
   persist();
+  glide = true;
   render();
 }
 
@@ -106,6 +107,7 @@ export function put(entry) {
   if (state.outbox[entry.key]?.op === 'delete') delete state.outbox[entry.key];
   else queue(entry.key, 'save', { fav: !!was && was.favourite !== entry.favourite || !was && entry.favourite });
   persist();
+  glide = true;
   render();
 }
 
@@ -131,7 +133,7 @@ export function quick(key, patch, message) {
 }
 
 // Every status in two taps: from a long press or a swipe to the left on a card.
-export function quickMenu(key) {
+export function quickMenu(key, at) {
   const e = state.entries[key];
   if (!e) return;
   const act = swipeAction(e);
@@ -146,6 +148,7 @@ export function quickMenu(key) {
     h('div', { className: 'row sheet-actions' },
       h('button', { onclick: () => editor(key) }, 'Edit details'),
       h('button', { className: 'danger', onclick: () => { closeDialog(); remove(key); } }, 'Remove')));
+  if (at) popupAt($('dialog'), at);
 }
 
 // A movie or show you watched on Trakt asks first whether its Trakt watch history goes too, since Trakt cannot bring
@@ -175,6 +178,7 @@ export function removeNow(key, history) {
   state.deleted[key] = Date.now();
   queue(key, 'delete', { entry: before, history });
   persist();
+  glide = true;
   render();
   // The removal waits ten seconds before it goes, so Undo stops it, history included.
   toast(signedIn() && state.pushChanges && before.source === 'anilist' ? `Removed ${before.title} here and from AniList`
@@ -276,8 +280,8 @@ export function card(e) {
   if (bump) bumped = '';
   // A tap anywhere on the card opens the editor, except on its own +1 button. Swipes and holds never count as taps.
   return h('article', { className: `card ${e.status.toLowerCase()}${bump ? ' bump' : ''}`, 'data-key': e.key,
-    onclick: ev => { if (!ev.target.closest('.step, .heart-btn')) editor(e.key); },
-    oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key); } },
+    onclick: ev => { if (!ev.target.closest('.step, .heart-btn')) { openFrom = ev.currentTarget; editor(e.key); } },
+    oncontextmenu: ev => { ev.preventDefault(); if (!$('dialog').open) quickMenu(e.key, { x: ev.clientX, y: ev.clientY }); } },
     h('button', { className: 'open', 'aria-label': `Edit ${e.title}` }, cover(e, POSTER_SIZES[state.view]),
       behind(e) > 0 && h('b', { className: 'badge' }, `${behind(e)} new`),
       score && h('b', { className: 'score' }, ['POINT_5', 'POINT_3'].includes(state.scoreFormat) ? score : `✦ ${score}`)),
@@ -378,9 +382,12 @@ export function filtersSheet() {
       apply();
     }
   }, g)));
+  const selects = h('div', { className: 'filter-selects' }, year, country);
+  enhanceSelect(year, 'Year');
+  enhanceSelect(country, 'Country');
   sheet('Genres and filters',
     genres.length ? chips : h('p', { className: 'muted' }, 'Genres appear here once your list has titles.'),
-    h('div', { className: 'filter-selects' }, year, country),
+    selects,
     h('div', { className: 'row sheet-actions' },
       h('button', { onclick: () => { Object.assign(filter, { genres: [], year: '', country: '' }); apply(); filtersSheet(); } }, 'Clear filters'),
       h('button', { className: 'primary', onclick: closeDialog }, 'Done')));
@@ -541,15 +548,78 @@ requestAnimationFrame(placeBars);
 for (const [id, way] of [['moreLeft', -1], ['moreRight', 1]]) $(id).onclick = () => $('lists').scrollBy({ left: way * $('lists').clientWidth * 0.7, behavior: reduced() ? 'auto' : 'smooth' });
 addEventListener('resize', fadeLists);
 
+// ---- Titles that move ----
+// After a +1, a status change, a removal or an undo, the titles that stay glide to their new places, a title that
+// leaves fades out where it was, and one that arrives fades in, instead of the whole list jumping in one frame.
+// Only titles on or near the screen are measured, and a change that moves a great many simply redraws.
+export let glide = false;
+export function cardRects() {
+  const m = new Map();
+  for (const el of $('results').children) {
+    if (!el.dataset?.key) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > -100 && r.top < innerHeight + 100) m.set(el.dataset.key, { r, el });
+  }
+  return m;
+}
+export function glideCards(before) {
+  const moves = [], now = new Set();
+  for (const el of $('results').children) {
+    const k = el.dataset?.key;
+    if (!k) continue;
+    now.add(k);
+    const r = el.getBoundingClientRect();
+    if (r.bottom < -100 || r.top > innerHeight + 100) continue;
+    const was = before.get(k);
+    if (was) { const dx = was.r.left - r.left, dy = was.r.top - r.top; if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moves.push([el, dx, dy]); }
+    else if (r.bottom > 0 && r.top < innerHeight) moves.push([el, null]);
+  }
+  const gone = [...before].filter(([k]) => !now.has(k));
+  if (moves.length + gone.length > 48) return;
+  for (const [el, dx, dy] of moves) el.animate(dx === null
+    ? [{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }]
+    : [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+  { duration: dx === null ? 240 : SNAP_MS + 40, delay: dx === null ? 80 : 0, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' });
+  for (const [, { r, el }] of gone) {
+    const ghost = el.cloneNode(true);
+    ghost.removeAttribute('data-key');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    Object.assign(ghost.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: '0', pointerEvents: 'none', zIndex: '2' });
+    document.body.append(ghost);
+    const end = () => ghost.remove();
+    ghost.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.9)' }], { duration: 200, easing: 'ease-in', fill: 'forwards' }).finished.then(end, end);
+  }
+}
+
+// The highlight behind the type buttons (All, Anime, Manga, TV, Movies) glides from the type it was on.
+export let kindAt = null;
+export function placeKindPill() {
+  const nav = $('kinds'), b = nav.querySelector('[aria-pressed=true]');
+  if (!b || !b.offsetParent) { kindAt = null; return; }
+  const to = { x: b.offsetLeft, y: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight };
+  const at = r => ({ transform: `translate(${r.x}px, ${r.y}px)`, width: `${r.w}px`, height: `${r.h}px` });
+  const pill = h('span', { className: 'kind-pill', 'aria-hidden': 'true' });
+  Object.assign(pill.style, at(to));
+  nav.prepend(pill);
+  const moved = kindAt && (Math.abs(kindAt.x - to.x) > 0.5 || Math.abs(kindAt.y - to.y) > 0.5 || Math.abs(kindAt.w - to.w) > 0.5);
+  if (moved && !reduced() && Math.abs(kindAt.y - to.y) < 4) pill.animate([at(kindAt), at(to)], { duration: SNAP_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  kindAt = to;
+}
+addEventListener('resize', () => { kindAt = null; requestAnimationFrame(placeKindPill); });
+
 export let renderLater = false;
 export function render() {
   // While a finger is paging between lists nothing is rebuilt under it; the change shows when it lets go.
   if (swipe?.axis === 'x' && !swipe.card || pending) { renderLater = true; return; }
   renderLater = false;
+  const gliding = glide;
+  glide = false;
   const all = Object.values(state.entries);
   const inKind = all.filter(e => !filter.kind || e.kind === filter.kind);
   $('kinds').replaceChildren(...[['', 'All'], ...Object.entries(PLURAL)].map(([k, label]) =>
     h('button', { 'aria-pressed': String(filter.kind === k), onclick: () => slide(() => { filter.kind = k; shown = 60; render(); }) }, label)));
+  placeKindPill();
 
   const listButton = (label, count, on, patch) => h('button', {
     'aria-pressed': String(on), role: 'tab', 'aria-selected': String(on), 'data-patch': JSON.stringify(patch), onclick: ev => {
@@ -558,6 +628,17 @@ export function render() {
       if (on) { scrollTo({ top: 0, behavior: reduced() ? 'auto' : 'smooth' }); return; }
       const all = tabs(), from = all.findIndex(b => b.getAttribute('aria-pressed') === 'true'), at = all.indexOf(ev?.currentTarget);
       if (at >= 0 && from >= 0 && at !== from) slideWay = at > from ? -1 : 1;
+      // On a phone a tapped list pages across exactly as a swipe does: the whole page, the next list coming in beside it.
+      if (phone.matches && !reduced() && !pending && !swipe && slideWay && ev?.currentTarget) {
+        const way = slideWay, tab = ev.currentTarget;
+        slideWay = 0;
+        $('peek')?.remove();
+        peek(tab, way);
+        movePages(0, false);
+        void $('results').offsetWidth;
+        pageTo(tab, way);
+        return;
+      }
       centerList = true;
       slide(() => { Object.assign(filter, { status: '', list: '', favourite: false, upnext: false, friends: false, home: false }, patch); shown = 60; render(); });
     }
@@ -631,7 +712,9 @@ export function render() {
     if (signedIn() && !feed.loading && (feed.kind !== filter.kind || !feed.error && (!feed.items.length && feed.more || Date.now() - feed.at > 2 * 60e3))) loadFeed(true);
   } else {
   $('results').className = state.view === 'compact' ? 'grid compact' : state.view;
+  const flip = gliding && !reduced() && !document.documentElement.dataset.slide ? cardRects() : null;
   $('results').replaceChildren(...visible.slice(0, shown).map(cardFor));
+  if (flip) glideCards(flip);
   // The first screens of posters load at once rather than waiting to be scrolled to.
   for (const img of [...$('results').querySelectorAll('.card img')].slice(0, 12)) img.loading = 'eager';
   if (focused) $('results').querySelector(`[data-key="${CSS.escape(focused.dataset.key)}"] ${wasStep ? '.step' : '.open'}`)?.focus({ preventScroll: true });
@@ -754,6 +837,7 @@ export function trackView() {
 }
 addEventListener('popstate', e => {
   if (skipPop) { skipPop--; return; }
+  if ($('ask').open) { closeAsk(); return; }
   if ($('dialog').open) {
     if (dialogBack && !$('dialog').classList.contains('closing')) { const back = dialogBack; history.pushState({ orrery: 'dialog' }, ''); back(); }
     else closeDialog();
@@ -775,13 +859,20 @@ export function showMore() {
 
 // Windows slide in and out. A window opened while another is closing takes its place at once.
 export const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Where windows fill the screen (phones, and short screens held sideways).
+export const SMALL = matchMedia('(max-width:700px), (max-height:500px)');
+// A touch screen keeps windows in the middle; a mouse gets menus beside the pointer.
+export const TOUCH = matchMedia('(pointer:coarse)');
+export const EASE = 'cubic-bezier(.2,.8,.2,1)';
 export let closeTimer;
 export function closeDialog() {
   const d = $('dialog');
   if (!d.open || d.classList.contains('closing')) return;
   if (reduced()) return d.close();
+  if (shrinkToCard(d)) return;
   d.classList.add('closing');
-  closeTimer = setTimeout(() => { d.classList.remove('closing'); d.close(); }, 170);
+  const ms = d.classList.contains('popup') ? 120 : d.classList.contains('sheet') && SMALL.matches ? 200 : 170;
+  closeTimer = setTimeout(() => { d.classList.remove('closing'); d.close(); }, ms);
 }
 
 // A small window that rises from the bottom of the phone, for a few quick choices.
@@ -790,46 +881,174 @@ export function sheet(title, ...body) {
   $('dialog').classList.add('sheet');
 }
 
+// Going back (the ‹ button or the back gesture) brings the earlier window in from the left instead of the right.
+export let swapWay = 1;
+export const backward = fn => () => { swapWay = -1; fn(); };
+// The title tapped to open the editor: the editor grows out of it.
+export let openFrom = null;
+// Animations this script started on the window, which a new window ends at once.
+const ours = d => d.getAnimations().filter(a => !(globalThis.CSSAnimation && a instanceof CSSAnimation) && !(globalThis.CSSTransition && a instanceof CSSTransition));
+
 export function dialog(title, ...body) {
   const d = $('dialog');
   clearTimeout(closeTimer);
-  d.classList.remove('closing', 'sheet', 'has-banner');
+  const shown = d.open && !d.classList.contains('closing');
+  const was = shown ? { rect: d.getBoundingClientRect(), title: d.querySelector(':scope > .head h2')?.textContent, sheet: d.classList.contains('sheet'), radius: parseFloat(getComputedStyle(d).borderTopLeftRadius) || 0 } : null;
+  for (const a of ours(d)) a.cancel();
+  d.classList.remove('closing', 'sheet', 'has-banner', 'popup', 'swapping', 'growing', 'shrinking');
+  d.style.removeProperty('--at-x'); d.style.removeProperty('--at-y');
   searchRun++; // whatever replaces the search window must not be overwritten by a late answer
   d.replaceChildren(h('div', { className: 'head' }, h('h2', {}, title), h('button', { onclick: closeDialog, 'aria-label': 'Close' }, '✕')), ...body.flat().filter(Boolean));
   dialogBack = null;
+  const way = swapWay, from = openFrom;
+  swapWay = 1;
+  openFrom = null;
   if (!d.open) {
+    // A message left on the page would sit behind the window, dimmed, where it cannot be read or pressed.
+    if (toastBox.parentNode === document.body) hideToast(true);
     d.showModal();
     // The back gesture closes the window rather than leaving Orrery.
     if (startView) history.pushState({ orrery: 'dialog' }, '');
+    delete d.dataset.from;
+    if (from?.isConnected && !reduced()) queueMicrotask(() => growIn(d, from));
+  } else if (was) {
+    // Decided once the new window is built: the hold menu and the editor share a title, but one is a sheet.
+    queueMicrotask(() => {
+      if (was.title === title && was.sheet === d.classList.contains('sheet')) return;
+      delete d.dataset.from;
+      if (!reduced()) swapIn(d, was, way);
+    });
   }
   d.scrollTop = 0;
 }
 
+// One window giving way to the next. A bigger window (the hold menu becoming the editor, More becoming Settings)
+// grows out of the smaller one's outline; a smaller one rises into place; one the same size slides in from the side
+// it comes from, the right going forward and the left going back. The content fades in as it arrives.
+export function swapIn(d, was, way) {
+  if (!d.open) return;
+  const now = d.getBoundingClientRect(), o = was.rect;
+  const kids = [...d.children].filter(el => el !== toastBox);
+  const fade = (from, ms = 240, delay = 60) => kids.forEach(el => el.animate([from, { opacity: 1, transform: 'none' }], { duration: ms, delay, easing: EASE, fill: 'backwards' }));
+  if (now.height > o.height + 40 && now.width >= o.width - 2) {
+    const r = parseFloat(getComputedStyle(d).borderTopLeftRadius) || 0;
+    const start = `inset(${Math.max(0, o.top - now.top)}px ${Math.max(0, now.right - o.right)}px ${Math.max(0, now.bottom - o.bottom)}px ${Math.max(0, o.left - now.left)}px round ${was.radius}px)`;
+    d.classList.add('swapping');
+    const end = () => d.classList.remove('swapping');
+    d.animate([{ clipPath: start }, { clipPath: `inset(0px 0px 0px 0px round ${r}px)` }], { duration: 320, easing: EASE }).finished.then(end, end);
+    fade({ opacity: 0, transform: 'translateY(16px)' });
+  } else if (now.height < o.height - 40) {
+    d.animate([{ transform: d.classList.contains('sheet') && SMALL.matches ? 'translateY(100%)' : 'translateY(14px)', opacity: d.classList.contains('sheet') && SMALL.matches ? 1 : 0 }, { transform: 'none', opacity: 1 }], { duration: 280, easing: EASE });
+  } else {
+    fade({ opacity: 0, transform: `translateX(${28 * way}px)` }, 240, 0);
+  }
+}
+
+// The editor opened from a title grows out of that title: on a phone the window opens outward from the card's outline
+// to the whole screen; on a computer it swells up from where the card sits. Closing it shrinks it back into the card
+// while the card is still on the screen.
+export function growIn(d, card) {
+  if (!d.open || !card.isConnected) return;
+  const r = card.getBoundingClientRect(), now = d.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight) return;
+  d.classList.add('growing');
+  d.dataset.from = card.dataset.key || '';
+  const end = () => d.classList.remove('growing');
+  const kids = [...d.children].filter(el => el !== toastBox);
+  if (SMALL.matches) {
+    d.animate([{ clipPath: `inset(${r.top - now.top}px ${now.right - r.right}px ${now.bottom - r.bottom}px ${r.left - now.left}px round 14px)` }, { clipPath: 'inset(0px 0px 0px 0px round 0px)' }],
+      { duration: 340, easing: EASE }).finished.then(end, end);
+  } else {
+    const s = Math.min(1, Math.max(0.3, r.width / now.width));
+    const dx = r.left + r.width / 2 - (now.left + now.width / 2), dy = r.top + r.height / 2 - (now.top + now.height / 2);
+    d.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: 0 }, { opacity: 1, offset: 0.35 }, { transform: 'none', opacity: 1 }], { duration: 320, easing: EASE }).finished.then(end, end);
+  }
+  kids.forEach(el => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 90, easing: 'ease-out', fill: 'backwards' }));
+}
+export function shrinkToCard(d) {
+  const key = d.dataset.from;
+  if (!key || !SMALL.matches || d.classList.contains('sheet') || d.scrollTop > 40) return false;
+  const card = $('results').querySelector(`.card[data-key="${CSS.escape(key)}"]`);
+  const r = card?.getBoundingClientRect(), now = d.getBoundingClientRect();
+  if (!r || r.bottom < 60 || r.top > innerHeight - 60) return false;
+  delete d.dataset.from;
+  d.classList.add('shrinking');
+  for (const el of d.children) if (el !== toastBox) el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: 'ease-in', fill: 'forwards' });
+  const done = () => { d.classList.remove('shrinking'); if (d.open) d.close(); };
+  d.animate([{ clipPath: 'inset(0px 0px 0px 0px round 0px)', opacity: 1 }, { opacity: 1, offset: 0.7 }, { clipPath: `inset(${r.top - now.top}px ${now.right - r.right}px ${now.bottom - r.bottom}px ${r.left - now.left}px round 14px)`, opacity: 0 }],
+    { duration: 240, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' }).finished.then(done, done);
+  closeTimer = setTimeout(done, 400);
+  return true;
+}
+
+// On a computer, a menu from a right click or a button opens beside the mouse or the button, as a small menu rather
+// than a window in the middle of the screen. It grows from the point it was opened at.
+export function popupAt(d, at) {
+  if (SMALL.matches || TOUCH.matches || !d.open) return;
+  d.classList.add('popup');
+  let x = at.x, y = at.y;
+  if (at.el) { const r = at.el.getBoundingClientRect(); x = r.left; y = r.bottom + 6; at = { x: r.left + r.width / 2, y: r.bottom }; }
+  const w = d.offsetWidth, hgt = d.offsetHeight;
+  x = Math.max(8, Math.min(x, innerWidth - w - 8));
+  if (y + hgt > innerHeight - 8) y = Math.max(8, (at.el ? y - 12 : at.y) - hgt);
+  d.style.setProperty('--at-x', `${x}px`);
+  d.style.setProperty('--at-y', `${y}px`);
+  d.style.setProperty('--from-x', `${at.x - x}px`);
+  d.style.setProperty('--from-y', `${at.y - y}px`);
+}
+
+// ---- Questions and pickers, in a second window ----
+// Orrery's questions, and lists to pick a choice from, open in a window of their own over the one they were asked from,
+// so Settings (say) stays where it was behind them, and Cancel just closes the question.
+export const askBox = () => $('ask');
+export let askTimer = 0;
+export function openAsk(title, ...body) {
+  const d = askBox();
+  clearTimeout(askTimer);
+  d.classList.remove('closing', 'popup', 'long-pick');
+  d.classList.add('sheet');
+  d.replaceChildren(h('div', { className: 'head' }, h('h2', {}, title), h('button', { type: 'button', onclick: () => closeAsk(), 'aria-label': 'Close' }, '✕')), ...body.flat().filter(Boolean));
+  if (!d.open) {
+    d.showModal();
+    if (startView) history.pushState({ orrery: 'ask' }, '');
+  }
+  d.scrollTop = 0;
+  return d;
+}
+export function closeAsk() {
+  const d = askBox();
+  if (!d.open || d.classList.contains('closing')) return;
+  if (reduced()) return d.close();
+  d.classList.add('closing');
+  askTimer = setTimeout(() => { d.classList.remove('closing'); d.close(); }, d.classList.contains('popup') ? 120 : SMALL.matches ? 200 : 170);
+}
+export const quietFocus = el => el?.focus({ focusVisible: false });
+
 // Orrery's own yes-or-no question, in place of the browser's pop-up. Answers true for yes, false for the second button
-// and null when the window is closed some other way (✕, Escape or the back gesture).
+// and null when the window is closed some other way (✕, Escape or the back gesture). For a question that deletes or
+// replaces something, the second button (Cancel) is the one a press of Enter would choose.
 export function ask(title, text, yes, { danger = false, no = 'Cancel' } = {}) {
   return new Promise(resolve => {
     let done = false;
-    const d = $('dialog');
-    const answer = value => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(value); };
+    const d = askBox();
+    const answer = value => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(value); closeAsk(); };
     const onClose = () => answer(null);
-    sheet(title, text && h('p', { className: 'muted' }, text),
-      h('div', { className: 'row wrap sheet-actions' },
-        h('button', { className: danger ? 'danger' : 'primary', onclick: () => { answer(true); closeDialog(); } }, yes),
-        h('button', { onclick: () => answer(false) }, no)));
+    const yesButton = h('button', { type: 'button', className: danger ? 'danger' : 'primary', onclick: () => answer(true) }, yes);
+    const noButton = h('button', { type: 'button', onclick: () => answer(false) }, no);
+    openAsk(title, text && h('p', { className: 'muted' }, text), h('div', { className: 'row wrap sheet-actions' }, yesButton, noButton));
     d.addEventListener('close', onClose);
-    d.querySelector('.sheet-actions button')?.focus();
+    quietFocus(danger ? noButton : yesButton);
   });
 }
 // Asks for a line of text (a new name, say). Answers the text, '' for Cancel, or null when the window is closed.
 export function askText(title, label, value, yes) {
   return new Promise(resolve => {
     let done = false;
-    const d = $('dialog');
-    const answer = v => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(v); };
+    const d = askBox();
+    const answer = v => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(v); closeAsk(); };
     const onClose = () => answer(null);
     const input = h('input', { value, 'aria-label': label, enterKeyHint: 'done', autocomplete: 'off' });
-    sheet(title, h('form', { className: 'ask-text', onsubmit: ev => { ev.preventDefault(); answer(input.value.trim()); closeDialog(); } },
+    openAsk(title, h('form', { className: 'ask-text', onsubmit: ev => { ev.preventDefault(); answer(input.value.trim()); } },
       h('label', { className: 'wide' }, h('span', {}, label), input),
       h('div', { className: 'row wrap sheet-actions' }, h('button', { className: 'primary' }, yes), h('button', { type: 'button', onclick: () => answer('') }, 'Cancel'))));
     d.addEventListener('close', onClose);
@@ -837,6 +1056,51 @@ export function askText(title, label, value, yes) {
     input.select();
     requestAnimationFrame(() => { if (document.activeElement !== input) { input.focus(); input.select(); } });
   });
+}
+// A list of choices to pick one from, in Orrery's look instead of the phone's own picker. On a computer it opens as a
+// small menu beside the button it came from. Answers the value picked, or null when closed without picking.
+export function pick(title, choices, current, anchor) {
+  return new Promise(resolve => {
+    let done = false;
+    const d = askBox();
+    const answer = v => { if (done) return; done = true; d.removeEventListener('close', onClose); resolve(v); closeAsk(); };
+    const onClose = () => answer(null);
+    const buttons = choices.map(([value, label]) => h('button', { type: 'button', 'aria-pressed': String(String(value) === String(current)), onclick: () => answer(String(value)) }, label));
+    openAsk(title, h('div', { className: 'pick-list', role: 'group', 'aria-label': title }, buttons));
+    d.classList.toggle('long-pick', choices.length > 8);
+    d.addEventListener('close', onClose);
+    if (anchor) popupAt(d, { el: anchor });
+    const on = buttons.find(b => b.getAttribute('aria-pressed') === 'true');
+    if (on) { on.scrollIntoView({ block: 'nearest' }); quietFocus(on); }
+  });
+}
+// A native select shown Orrery's way: a few short choices as a row of buttons, more as a button that opens a list.
+// The select itself stays (hidden) in its form, so reading and saving settings works as before.
+export function enhanceSelect(sel, title) {
+  if (!sel || sel.dataset.enhanced) return sel;
+  sel.dataset.enhanced = '1';
+  const opts = [...sel.options];
+  const few = opts.length <= 4 && opts.every(o => o.textContent.length <= 18);
+  const name = title || sel.getAttribute('aria-label') || sel.closest('label')?.querySelector('span')?.textContent || '';
+  const set = v => { if (sel.value === v) return; sel.value = v; sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true })); };
+  let ui;
+  const show = () => {
+    if (few) ui.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.value === sel.value)));
+    else ui.firstChild.textContent = sel.selectedOptions[0]?.textContent || '';
+  };
+  ui = few
+    ? h('div', { className: 'choice', role: 'group', 'aria-label': name }, opts.map(o => h('button', { type: 'button', value: o.value, onclick: ev => { ev.preventDefault(); set(o.value); show(); } }, o.textContent)))
+    : h('button', { type: 'button', className: 'picker', 'aria-label': name, onclick: async ev => {
+      ev.preventDefault();
+      const v = await pick(name, [...sel.options].map(o => [o.value, o.textContent]), sel.value, ev.currentTarget);
+      if (v !== null) set(v);
+      show();
+    } }, h('span'));
+  sel.hidden = true;
+  sel.after(ui);
+  sel.addEventListener('change', show);
+  show();
+  return sel;
 }
 
 export const field = (label, control, wide) => h('label', { className: wide ? 'wide' : '' }, h('span', {}, label), control);
@@ -1176,9 +1440,10 @@ export function editor(key, back, draft) {
     $('dialog').classList.add('has-banner');
     $('dialog').prepend(img);
   }
-  if (back) head.prepend(h('button', { className: 'back', onclick: back, 'aria-label': 'Back to results' }, '‹'));
+  const goBack = back && backward(back);
+  if (back) head.prepend(h('button', { className: 'back', onclick: goBack, 'aria-label': 'Back to results' }, '‹'));
   // Back from a title opened from search results goes to the results, like the ‹ button.
-  dialogBack = back || null;
+  dialogBack = goBack || null;
   head.querySelector('[aria-label=Close]').before(heart);
 }
 
@@ -1638,7 +1903,6 @@ export function settings() {
     h('div', { className: 'row wrap' },
       h('button', { className: 'danger', onclick: async () => {
         const ok = await ask('Erase your whole library from this browser?', 'This cannot be undone. Nothing is removed from AniList or Trakt.', 'Erase everything', { danger: true });
-        if (ok === false) settings();
         if (!ok) return;
         // Keys and the AniList sign-in are settings, not part of the library.
         const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists } = state;
@@ -1648,6 +1912,7 @@ export function settings() {
         render();
         closeDialog();
       } }, 'Erase everything')));
+  for (const sel of $('dialog').querySelectorAll('select')) enhanceSelect(sel);
   settingsJump();
 }
 
@@ -1657,10 +1922,40 @@ export function settingsJump() {
   const d = $('dialog'), head = d.querySelector('.head');
   const heads = [...d.querySelectorAll('.settings-section, dialog > h3')];
   if (heads.length < 3) return;
-  head.after(h('nav', { className: 'chips settings-jump', 'aria-label': 'Parts of Settings' }, heads.map(t => h('button', { type: 'button', onclick: () => {
-    const top = d.scrollTop + t.getBoundingClientRect().top - d.getBoundingClientRect().top - (getComputedStyle(head).position === 'sticky' ? head.offsetHeight : 0) - 8;
+  const stuckHead = () => getComputedStyle(head).position === 'sticky' ? head.offsetHeight : 0;
+  const nav = h('nav', { className: 'chips settings-jump', 'aria-label': 'Parts of Settings' }, heads.map(t => h('button', { type: 'button', onclick: () => {
+    const top = d.scrollTop + t.getBoundingClientRect().top - d.getBoundingClientRect().top - stuckHead() - nav.offsetHeight - 8;
     d.scrollTo({ top, behavior: reduced() ? 'auto' : 'smooth' });
-  } }, JUMP_NAMES[t.textContent] || t.textContent))));
+  } }, JUMP_NAMES[t.textContent] || t.textContent)));
+  head.after(h('div', { className: 'jump-wrap' }, nav));
+  // The row stays just under the window's title (on a phone the title stays too), marks the part in view, and fades
+  // at an end that has more buttons past it.
+  let current = null;
+  const edges = () => {
+    nav.classList.toggle('more-left', nav.scrollLeft > 2);
+    nav.classList.toggle('more-right', nav.scrollLeft < nav.scrollWidth - nav.clientWidth - 2);
+  };
+  const mark = () => {
+    if (!nav.isConnected) { d.removeEventListener('scroll', onScroll); return; }
+    nav.parentNode.style.setProperty('--jump-top', `${stuckHead()}px`);
+    const line = nav.getBoundingClientRect().bottom + 24;
+    let at = 0;
+    heads.forEach((t, i) => { if (t.getBoundingClientRect().top <= line) at = i; });
+    // At the very bottom the last part is the one in view, however short it is.
+    if (d.scrollTop + d.clientHeight >= d.scrollHeight - 4) at = heads.length - 1;
+    const b = nav.children[at];
+    if (b === current) return;
+    current?.removeAttribute('aria-current');
+    b.setAttribute('aria-current', 'true');
+    current = b;
+    const left = b.offsetLeft - (nav.clientWidth - b.offsetWidth) / 2;
+    nav.scrollTo({ left: Math.max(0, left), behavior: reduced() ? 'auto' : 'smooth' });
+  };
+  let frame = 0;
+  const onScroll = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; mark(); }); };
+  d.addEventListener('scroll', onScroll, { passive: true });
+  nav.addEventListener('scroll', edges, { passive: true });
+  requestAnimationFrame(() => { mark(); edges(); });
 }
 
 // ---- New-episode alerts ----
@@ -1735,7 +2030,6 @@ export async function restore(file) {
     const data = JSON.parse(await file.text());
     if (data.version !== 1 || typeof data.entries !== 'object') throw new Error();
     const ok = await ask(`Replace your library with the ${Object.keys(data.entries).length} titles in this file?`, 'Everything here now is replaced by what the backup holds. Your sign-ins and keys stay.', 'Replace', { danger: true });
-    if (ok === false) settings();
     if (!ok) return;
     const entries = Object.fromEntries(Object.entries(data.entries).map(([k, e]) => [k, stripTmdb(newEntry(e))]));
     const { tmdbKey, anilistClientId, anilistToken, anilistUserId, pushChanges, traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists } = state;
@@ -1743,6 +2037,7 @@ export async function restore(file) {
       traktClientId, traktToken, traktUser, traktPush, traktSeasons, traktLists, traktOutbox: {}, traktActivity: '' });
     persist();
     render();
+    closeDialog();
     closeDialog();
     refreshTmdb();
   } catch {
@@ -1803,11 +2098,11 @@ export function listsDialog() {
     state.customLists.map(name => h('div', { className: 'row' }, h('span', { className: 'grow' }, name),
       h('button', { onclick: async () => {
         const to = await askText(`Rename “${name}”`, 'New name', name, 'Rename');
-        if (to && to !== name) rename(name, to); else if (to !== null) listsDialog();
+        if (to && to !== name) rename(name, to);
       } }, 'Rename'),
       h('button', { className: 'danger', onclick: async () => {
         const ok = await ask(`Delete the list “${name}”?`, 'Its titles stay in your library.', 'Delete list', { danger: true });
-        if (ok) rename(name, null); else if (ok === false) listsDialog();
+        if (ok) rename(name, null);
       } }, 'Delete'))),
     h('form', { className: 'row', onsubmit: event => {
       event.preventDefault();
@@ -1837,6 +2132,14 @@ export let queryTimer = 0;
 $('query').oninput = e => { filter.query = e.target.value; shown = 60; clearTimeout(queryTimer); queryTimer = setTimeout(render, 120); };
 export const keepSort = () => { sorts[listKey()] = { sort: filter.sort, reverse: filter.reverse }; };
 $('reverse').onclick = () => { filter.reverse = !filter.reverse; keepSort(); shown = 60; render(); };
+// The sort opens Orrery's own list of choices (a small menu beside it on a computer) instead of the phone's picker.
+// The select behind it stays for the keyboard and keeps the value.
+document.querySelector('.sort-pick').addEventListener('click', async ev => {
+  ev.preventDefault();
+  const sel = $('sort');
+  const v = await pick('Sort by', [...sel.options].map(o => [o.value, o.textContent]), sel.value, ev.currentTarget);
+  if (v !== null && v !== sel.value) { sel.value = v; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+});
 $('sort').onchange = e => { filter.sort = e.target.value; keepSort(); shown = 60; render(); };
 $('view').onclick = () => slide(() => { state.view = VIEWS[(VIEWS.indexOf(state.view) + 1) % VIEWS.length]; persist(); render(); });
 // On a phone the sort, order and view buttons join the search on one line, leaving more of the screen for titles.
@@ -2175,6 +2478,11 @@ $('dialog').addEventListener('touchmove', e => {
 }, { passive: false });
 // A pull that started on ✕, the heart or a link does not also press it.
 $('dialog').addEventListener('click', e => { if (Date.now() - pulled < 350) { e.preventDefault(); e.stopPropagation(); } }, true);
+// The question window closes with Escape, a press outside it, or the back gesture, taking its history entry with it.
+$('ask').addEventListener('pointerdown', e => { $('ask').pressedOutside = e.target === $('ask') && !inside($('ask'), e); });
+$('ask').addEventListener('click', e => { if ($('ask').pressedOutside && e.target === $('ask') && !inside($('ask'), e)) closeAsk(); });
+$('ask').addEventListener('close', () => { if (history.state?.orrery === 'ask') { skipPop++; history.back(); } });
+export const inside = (d, e) => { const r = d.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
 $('dialog').addEventListener('close', () => {
   const d = $('dialog');
   d.classList.remove('pulling', 'dropping', 'springing');
